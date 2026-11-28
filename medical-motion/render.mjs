@@ -5,8 +5,12 @@ import os from 'node:os';
 import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-async function main([input, target, seconds, ...extra]) {
-  if (!input || !target || extra.length) throw new Error('用法：render.cmd 镜头.html 新输出目录');
+async function main([input, target, ...options]) {
+  const layoutQa = options.includes('--layout-qa');
+  const values = options.filter(arg => arg !== '--layout-qa');
+  const seconds = values[0];
+  if (!input || !target || values.length > 1 || options.filter(arg => arg === '--layout-qa').length > 1)
+    throw new Error('用法：render.cmd 镜头.html 新输出目录 [秒数] [--layout-qa]');
   const html = path.resolve(input);
   await access(html);
   const state = JSON.parse(await readFile(path.join(process.env.LOCALAPPDATA, 'openmotion', 'install.json'), 'utf8'));
@@ -49,6 +53,10 @@ async function main([input, target, seconds, ...extra]) {
     const expected = await snapshotExportExpectation(state.appRoot, project);
     if (seconds && (expected.duration !== Number(seconds) || expected.width !== 1080 ||
         expected.height !== 1920 || expected.fps !== 30)) throw new Error('DSH 输出规格与要求不符');
+    if (layoutQa) {
+      const { checkLayout } = await import('./qa_layout.mjs');
+      await checkLayout({ appRoot: state.appRoot, project, output, expected });
+    }
     const movie = path.join(stage, 'motion.mp4');
     const result = await runHyperframes(state.appRoot, project, ['render', '.', '--output', movie, '--fps', String(expected.fps), '--workers', '1', '--strict'], 600000);
     if (result.code) throw new Error((result.stderr + '\n' + result.stdout).slice(-3000));
@@ -71,4 +79,4 @@ async function main([input, target, seconds, ...extra]) {
     await rm(lock, { force: true, recursive: true });
   }
 }
-main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });
+main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = error.exitCode || 1; });

@@ -1,6 +1,6 @@
 # 医疗口播代码动效
 
-DSH 阅读整期已定稿 UTF-8 口播正文，按语义挑选确实适合代码动效的段落，可为零个。每镜保留可定位的连续原文、字符区间和具体视觉说明，再编写 HTML、SVG/CSS 和 GSAP 时间线，Win 11 本机的 OpenMotion 将其渲染为全画幅无声 MP4，供剪映插入。默认竖屏 1080×1920、30 fps。
+DSH 阅读整期已定稿 UTF-8 口播正文，按语义挑选确实适合代码动效的段落，可为零个。每镜保留可定位的连续原文、字符区间、信息关系、屏显原文与断行位置，再编写 HTML、SVG/CSS 和 GSAP 时间线，Win 11 本机的 OpenMotion 将其渲染为全画幅无声 MP4，供剪映插入。默认竖屏 1080×1920、30 fps。
 
 ## 整稿入口
 
@@ -12,9 +12,9 @@ plan.cmd C:\work\final-script.txt outputs\episode-02 --plan-only --mixed
 plan.cmd C:\work\final-script.txt outputs\episode-02 --resume
 ```
 
-首次运行保存 `storyboard.json`，并在默认模式下依次生成 `code-01\motion.mp4` 等镜头。`--plan-only` 仅规划，`--resume` 使用既有计划继续；逐镜跳过方案未变的已完成 MP4，重用已生成 HTML，失败的渲染可在原目录重试。每镜的 `code-XX.request.json` 记录原文、位置、视觉说明与时长；若这些字段改动，旧 HTML/MP4 不再复用，应开新输出目录。正文改动后也需重新规划。空的 `code_shots` 是有效结果，不会生成 MP4。
+首次运行保存 `storyboard.json`，默认依次生成 `code-01\motion.mp4` 等镜头。`--plan-only` 仅规划，`--resume` 使用既有计划继续；逐镜跳过方案未变的已完成 MP4，重用已生成 HTML，失败的渲染可在原目录重试。每镜的 `code-XX.request.json` 记录原文、位置、视觉说明与时长；若这些字段改动，旧 HTML/MP4 不再复用，应开新输出目录。正文改动后也需重新规划。空的 `code_shots` 是有效结果，不会生成 MP4。
 
-`storyboard.json` 固定含 `schema_version: 1`、`source_sha256`、`mixed`、`code_shots`、`kuaizi_shots`。代码镜头项为 `{id, source_quote, start, end, visual_brief, seconds}`；筷子候选项为 `{source_sentence, summary, anchor, style, start, end}`。`start` 和 `end` 是从去掉整稿首尾空白后的正文计算的 Python 字符偏移，`end` 不包含在区间中。所有引文必须唯一定位，镜头区间互不重叠。`--mixed` 只让 DSH 额外规划适合 3D 医疗或温暖写实画面的 AI 空镜候选，可为零条；不会调用筷子或渲染 AI 空镜。`summary` 是忠实压缩句，末尾标点自动去除，小数点保留；`anchor` 是 1–15 字、不含标点的单一可视机制或物象，`style` 仅 `medical3d` / `warmReal`。
+`storyboard.json` 新计划使用 `schema_version: 2`，并包含 `source_sha256`、`mixed`、`code_shots`、`kuaizi_shots`。代码镜头项为 `{id, source_quote, start, end, visual_brief, seconds}`；筷子候选项为 `{source_sentence, summary, anchor, style, start, end}`。`start` 和 `end` 是从去掉整稿首尾空白后的正文计算的 Python 字符偏移，`end` 不包含在区间中。所有引文必须唯一定位，镜头区间互不重叠。`--mixed` 只让 DSH 额外规划适合 3D 医疗或温暖写实画面的 AI 空镜候选，可为零条；不会调用筷子或渲染 AI 空镜。`summary` 是忠实压缩句，末尾标点自动去除，小数点保留；`anchor` 是 1–15 字、不含标点的单一可视机制或物象，`style` 仅 `medical3d` / `warmReal`。
 
 逐镜检查计划、屏幕文字、图形关系和原文，再按最终口播的起止点放入剪映工程。3D AI 空镜继续沿用原有筷子生产流程。
 
@@ -32,10 +32,16 @@ generate.cmd examples\excerpt.txt outputs\visit-01 --seconds 6
 
 ```bat
 render.cmd outputs\visit-01\project\index.html outputs\visit-02
-render.cmd examples\visit-notes.html outputs\sample
+render.cmd examples\shot-design-system.html outputs\sample 7 --layout-qa
 ```
 
 镜头使用单文件 HTML，图形和样式内联，动画脚本引用 `assets/gsap.min.js`，渲染时从插件复制；根节点声明画幅、时长及帧率，暂停的 GSAP 时间线注册到同名 `window.__timelines` 键。渲染过程中会执行 HyperFrames 严格检查。若因 HTML 报错中止，已写入的 project 可修改后渲染到另一目录。
+
+## 视觉规范
+
+规划时，`visual_brief` 只记录信息出现顺序、逐字取自原文的屏显文字和语义断行。新计划只选至少 3 秒、适合图解的原文。生成器统一应用安全区、六档字号、色板与动效节奏，唯一参考样例为 [就诊前清单](examples/shot-design-system.html)。[设计令牌、组件与逐镜验收清单](docs/visual-system.md)
+
+新生成的镜头在严格渲染前检查两帧：时长的 60% 和结束前 0.5 秒。遇到版式错误时，DSH 根据具体原因重新生成一次。再次失败会保留项目 HTML，可编辑后续跑。旧版 `schema_version: 1` 计划仍可续跑；已存的旧 HTML 沿用原渲染检查。直接渲染手写 HTML 时可像上例一样显式开启版式检查。逐镜复核屏幕文字、限定词、断行及节奏，确认后再放入剪映。
 
 ## 与生产机的连接
 

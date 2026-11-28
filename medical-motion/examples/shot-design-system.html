@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>就诊前问清楚</title>
+<script src="assets/gsap.min.js"></script>
+<style>
+@font-face { font-family: "Microsoft YaHei"; src: local("Microsoft YaHei") }
+* { box-sizing: border-box; margin: 0; padding: 0 }
+#stage {
+  position: relative; width: 1080px; height: 1920px; overflow: hidden;
+  background: radial-gradient(140% 78% at 50% 0%, #123c42 0%, #0a2328 44%, #061418 100%);
+  font-family: "Microsoft YaHei", sans-serif; color: #eef7f5;
+}
+#stage::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 9;
+  background: radial-gradient(70% 44% at 50% 96%, rgba(88,224,196,0.14), rgba(0,0,0,0) 70%);
+}
+.eye { position: absolute; left: 96px; top: 196px; width: 96px; height: 8px; border-radius: 4px; background: #58e0c4 }
+.hl { position: absolute; left: 96px; top: 250px; font-size: 104px; font-weight: 700; letter-spacing: 6px; color: #ffffff }
+.item { position: absolute; left: 96px; width: 888px; display: flex; align-items: center }
+.item.i1 { top: 560px } .item.i2 { top: 770px } .item.i3 { top: 980px }
+.item .box { width: 56px; height: 56px; border: 3px solid rgba(150,206,196,0.5); border-radius: 15px; margin-right: 42px; flex: 0 0 auto; position: relative }
+.item .box svg { position: absolute; left: 6px; top: 9px; width: 40px; height: 32px }
+.item .box path { fill: none; stroke: #58e0c4; stroke-width: 5.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1 }
+.item .tx { font-size: 76px; letter-spacing: 8px; color: #f3fbf9; line-height: 1 }
+.rule { position: absolute; left: 96px; width: 888px; height: 1px; transform-origin: left center;
+  background: linear-gradient(90deg, rgba(126,196,186,0.55), rgba(126,196,186,0.06)) }
+.rule.u1 { top: 512px } .rule.u2 { top: 722px } .rule.u3 { top: 932px }
+.hair { position: absolute; left: 96px; top: 1130px; width: 888px; height: 1px;
+  background: linear-gradient(90deg, rgba(126,196,186,0), rgba(126,196,186,0.42), rgba(126,196,186,0)) }
+.foot { position: absolute; left: 96px; top: 1212px; font-size: 76px; font-weight: 700; letter-spacing: 4px; color: #58e0c4 }
+</style>
+</head>
+<body>
+<div id="stage" data-composition-id="askBefore" data-start="0" data-duration="7" data-width="1080" data-height="1920" data-fps="30">
+  <div class="eye" id="eye"></div>
+  <div class="hl" id="hl">就诊前</div>
+
+  <div class="rule u1" data-rule></div>
+  <div data-item class="item i1" id="i1"><div class="box"><svg viewBox="0 0 40 32"><path pathLength="1" d="M3 16l11 12L37 3"/></svg></div><span class="tx">项目名称</span></div>
+  <div class="rule u2" data-rule></div>
+  <div data-item class="item i2" id="i2"><div class="box"><svg viewBox="0 0 40 32"><path pathLength="1" d="M3 16l11 12L37 3"/></svg></div><span class="tx">报销条件</span></div>
+  <div class="rule u3" data-rule></div>
+  <div data-item class="item i3" id="i3"><div class="box"><svg viewBox="0 0 40 32"><path pathLength="1" d="M3 16l11 12L37 3"/></svg></div><span class="tx">结算方式</span></div>
+
+  <div class="hair" id="hair"></div>
+  <div class="foot" id="foot">问清楚再安排好</div>
+</div>
+<script>
+const tl = gsap.timeline({ paused: true, defaults: { ease: "power3.out" } });
+window.__timelines = { askBefore: tl };
+tl.from("#eye", { scaleX: 0, transformOrigin: "left center", duration: 0.45 }, 0)
+  .from("#hl", { opacity: 0, y: 44, duration: 0.6 }, 0.12)
+  .from("[data-rule]", { scaleX: 0, duration: 0.55, stagger: 0.86 }, 0.9);
+["#i1", "#i2", "#i3"].forEach(function (sel, i) {
+  const t = 1.05 + i * 0.86;
+  tl.from(sel, { opacity: 0, x: -44, duration: 0.5 }, t);
+  tl.fromTo(sel + " path", { strokeDashoffset: 1 }, { strokeDashoffset: 0, duration: 0.36, ease: "power2.inOut" }, t + 0.24);
+  tl.to(sel + " .box", { borderColor: "#58e0c4", duration: 0.3 }, t + 0.24);
+});
+tl.from("#hair", { scaleX: 0, transformOrigin: "left center", duration: 0.5 }, 3.95)
+  .from("#foot", { opacity: 0, y: 30, duration: 0.6 }, 4.2)
+  .to({}, { duration: 0.01 }, 6.99);
+</script>
+</body>
+</html>

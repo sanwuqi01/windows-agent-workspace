@@ -9,7 +9,7 @@ import subprocess
 import sys
 import unicodedata
 
-from generate import MODULE, generate_html, render_html
+from generate import MODULE, generate_and_render, render_html
 
 
 def unique_object(pairs):
@@ -39,8 +39,9 @@ def locate(source, quote):
 
 def worker_plan(source, mixed):
     prompt = f"""你是医疗科普视频分镜规划者。阅读下面整期已定稿的口播正文，只返回一个 JSON 对象，不加 Markdown 或解释。
-JSON 格式：{{"code_shots":[{{"source_quote":"原文连续片段","visual_brief":"可直接编写 HTML/SVG/GSAP 的具体画面、元素与出现顺序","seconds":6}}],"kuaizi_shots":[{{"source_sentence":"原文连续片段","summary":"忠实压缩句","anchor":"1–15字单一可视机制或物象","style":"medical3d"}}]}}。
-code_shots 只选择代码图形确有表达价值的段落：步骤、前后或并列对比、时间变化、原文有依据的数量关系等。选最少的必要镜头，可为零。每个 visual_brief 必须按竖屏 9:16、1080×1920 说明具体构图、图形关系、动效顺序和短屏幕文字，足以直接制作；屏幕文字应直接取自对应原文，保留其条件、否定、数字及单位，不得添加原文没有的医学事实、数字或结论。绝对不要写 16:9、1920×1080 或横屏。seconds 为 2–30 的整数。
+JSON 格式：{{"code_shots":[{{"source_quote":"原文连续片段","visual_brief":"信息关系、逐条原文屏显文字和语义断行","seconds":6}}],"kuaizi_shots":[{{"source_sentence":"原文连续片段","summary":"忠实压缩句","anchor":"1–15字单一可视机制或物象","style":"medical3d"}}]}}。
+code_shots 每镜只讲一件事。可选并列列举（2–4 项）、条件或因果链、前后对比、步骤流程、否定结论或原文自带的数量结构。选择最少的必要镜头，可为零。跳过纯铺垫、悬念、自我介绍、号召、合规收束、抽象泛谈、与已有空镜同义或不足 3 秒的段落。seconds 为 3–30 的整数。
+visual_brief 只写信息结构：先讲什么关系、再讲什么、最后落到原文哪句。用中文引号逐条标明直接取自原文的屏幕文字，需要断行时用 / 标出语义边界，每行最多 9 个全角字，每镜最多 12 个词块。保留原文的条件、否定、数量、单位和不确定性，不补医学结论。6 秒最多 3 拍，7 秒最多 4 拍。不要写颜色、材质、光影、镜头语言、组件数量、坐标或动效轨迹；由项目视觉规范统一决定。
 每个 source_quote/source_sentence 必须是正文中唯一可定位的连续原文，保留原字词、否定、条件、数字和标点；不同镜头的原文范围不能重叠，也不能重复同一片段。不要为了凑镜头数量选抽象泛谈、重复表达或没有可靠视觉映射的句子。
 {"如有明确适合 3D 医疗机制或温暖写实空景的 AI 空镜，可选少量 kuaizi_shots；它们只做候选计划，不与代码镜头重叠。写实画面可选无人物的器械、检查单或环境空景。style 仅 medical3d 或 warmReal。summary 忠实压缩成一个完整句子，可有一个句末标点，小数点保留；anchor 为 1–15 字单一具体可视物象或机制，不含标点或空白。可为零。" if mixed else "本次仅做代码动效，kuaizi_shots 必须为空数组。"}
 全文如下：
@@ -58,7 +59,7 @@ code_shots 只选择代码图形确有表达价值的段落：步骤、前后或
     return parse_json(match[1])
 
 
-def validate_plan(raw, source, mixed):
+def validate_plan(raw, source, mixed, *, legacy=False):
     if not isinstance(raw, dict) or not isinstance(raw.get("code_shots"), list) or not isinstance(raw.get("kuaizi_shots"), list):
         raise ValueError("分镜计划缺少 code_shots 或 kuaizi_shots 数组")
     if not mixed and raw["kuaizi_shots"]:
@@ -73,9 +74,16 @@ def validate_plan(raw, source, mixed):
             raise ValueError(f"代码镜头 {index} 缺少可执行视觉说明")
         if re.search(r"16\s*[:：/]\s*9|1920\s*[×xX*]\s*1080|横屏", brief):
             raise ValueError(f"代码镜头 {index} 视觉说明误写横屏，应为 9:16、1080×1920")
-        if type(seconds) is not int or not 2 <= seconds <= 30:
-            raise ValueError(f"代码镜头 {index} 时长应为 2–30 秒整数")
         start, end = locate(source, quote)
+        if not legacy:
+            # A medical label such as “胶囊” can be legitimate on-screen source text.
+            directions = re.sub(r'“([^”]+)”|「([^」]+)」|"([^"]+)"',
+                                lambda m: "" if m[m.lastindex].replace("/", "") in quote else m[0], brief)
+            if re.search(r"深青|渐变底|胶囊|微光|描边动画|悬浮|发光|色调|摄影|镜头|体积光|景深", directions):
+                raise ValueError(f"代码镜头 {index} 的 visual_brief 写了美术描述，应只写信息结构")
+        minimum = 2 if legacy else 3
+        if type(seconds) is not int or not minimum <= seconds <= 30:
+            raise ValueError(f"代码镜头 {index} 时长应为 {minimum}–30 秒整数")
         intervals.append((start, end))
         codes.append({"id": f"code-{index:02d}", "source_quote": source[start:end], "start": start,
                       "end": end, "visual_brief": brief.strip(), "seconds": seconds})
@@ -128,7 +136,9 @@ def main():
         if plan.get("source_sha256") != digest:
             raise ValueError("正文与已保存分镜计划不一致，不能续跑")
         mixed = bool(plan.get("mixed"))
-        codes, ai = validate_plan(plan, source, mixed)
+        if plan.get("schema_version") not in (1, 2):
+            raise ValueError("不支持的分镜计划版本")
+        codes, ai = validate_plan(plan, source, mixed, legacy=plan["schema_version"] == 1)
         if codes != plan["code_shots"] or ai != plan["kuaizi_shots"]:
             raise ValueError("计划引用位置或内容与原文不一致")
     else:
@@ -137,7 +147,7 @@ def main():
         raw = worker_plan(source, args.mixed)
         codes, ai = validate_plan(raw, source, args.mixed)
         output.mkdir(parents=True)
-        plan = {"schema_version": 1, "source_sha256": digest, "mixed": args.mixed,
+        plan = {"schema_version": 2, "source_sha256": digest, "mixed": args.mixed,
                 "code_shots": codes, "kuaizi_shots": ai}
         plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(plan_path)
@@ -158,14 +168,12 @@ def main():
             print(f"已完成：{target / 'motion.mp4'}")
             continue
         saved_html = target / "project" / "index.html"
-        if saved_html.is_file():
-            render_html(saved_html, target, shot["seconds"])
+        html_path = output / f"{shot['id']}.html"
+        existing = saved_html if saved_html.is_file() else html_path
+        if existing.is_file():
+            render_html(existing, target, shot["seconds"], layout_qa=plan["schema_version"] == 2)
         else:
-            html_path = output / f"{shot['id']}.html"
-            if not html_path.is_file():
-                html = generate_html(shot["source_quote"], shot["seconds"], shot["visual_brief"])
-                html_path.write_text(html, encoding="utf-8")
-            render_html(html_path, target, shot["seconds"])
+            generate_and_render(shot["source_quote"], shot["seconds"], shot["visual_brief"], html_path, target)
         print(target / "motion.mp4")
 
 
