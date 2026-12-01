@@ -67,7 +67,7 @@ class DraftComposeTests(unittest.TestCase):
                                          "duration_sec": 1, "label": "镜01"}]), encoding="utf-8")
         original = self.draft_path.read_bytes()
         out = self.root / "out"
-        result = overlay(self.draft_path, manifest, out)
+        result = overlay(self.draft_path, manifest, out, skip_process_check=True)
         self.assertTrue(result["ok"])
         self.assertEqual(self.draft_path.read_bytes(), original)
         output = assert_unencrypted_draft(out / "draft_content.json")
@@ -75,7 +75,7 @@ class DraftComposeTests(unittest.TestCase):
         self.assertEqual(output["tracks"][-1]["name"], "空镜")
         self.assertEqual(Path(output["materials"]["videos"][-1]["path"]), clip.resolve())
         with self.assertRaises(ValueError):
-            overlay(self.draft_path, manifest, out)
+            overlay(self.draft_path, manifest, out, skip_process_check=True)
 
     def test_ledger_idempotence_conflicts_and_dashboard(self):
         batch = self.root / "广济医疗-医生IP-打标素材" / "批次A"
