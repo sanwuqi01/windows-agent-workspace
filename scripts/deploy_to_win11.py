@@ -44,9 +44,8 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT)
 
 
-def remote_command(root, release):
-    # BatchMode keeps stdin exclusively for binary archive data. Reject junctions
-    # in every destination ancestor before backing up or publishing any file.
+def remote_command(root, release, remote_pack):
+    # Reject junctions in every destination ancestor before backing up or publishing any file.
     script = r"""
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath('__ROOT__')
@@ -60,14 +59,13 @@ function CheckPath($p) {
 $backup = Join-Path $root '_backup\__RELEASE__'
 CheckPath $backup
 if (!(Test-Path -LiteralPath $root -PathType Container)) { throw "Missing workspace: $root" }
-New-Item $backup -ItemType Directory | Out-Null
+New-Item $backup -ItemType Directory -Force | Out-Null
+$pack = [IO.Path]::GetFullPath('__PACK__')
+CheckPath $pack
 $stage = Join-Path $backup '.staging'
-$pack = Join-Path $stage 'source.tar'
 $code = Join-Path $stage 'code'
 [IO.Directory]::CreateDirectory($code) | Out-Null
 try {
-    $stream = [IO.File]::Open($pack, [IO.FileMode]::CreateNew)
-    try { [Console]::OpenStandardInput().CopyTo($stream) } finally { $stream.Dispose() }
     & tar.exe -xf $pack -C $code
     if ($LASTEXITCODE -ne 0) { throw 'Could not unpack archive' }
     $files = @(Get-ChildItem -LiteralPath $code -File -Recurse)
@@ -89,7 +87,10 @@ try {
         else { [IO.File]::Move($f.FullName, $dest) }
     }
     Write-Output $backup
-} finally { Remove-Item -LiteralPath $stage -Recurse -Force }
+} finally {
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    if (Test-Path -LiteralPath $pack) { Remove-Item -LiteralPath $pack -Force }
+}
 """
     if not re.fullmatch(r"[A-Za-z]:[/\\][^:*?\"<>|\x00-\x1f]+", root) or ".." in re.split(r"[/\\]", root):
         raise ValueError("--remote-root must be an absolute Windows workspace directory")
@@ -98,9 +99,11 @@ try {
             or any(part.lower() in {"_edge_live", "_backup", ".workbench", "fonts", "outputs"}
                    for part in destination.parts)):
         raise ValueError("目标目录受保护")
-    script = script.replace("__ROOT__", root.replace("'", "''")).replace("__RELEASE__", release)
+    script = (script.replace("__ROOT__", root.replace("'", "''"))
+              .replace("__RELEASE__", release)
+              .replace("__PACK__", remote_pack.replace("'", "''")))
     encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
-    return "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand " + encoded
+    return "powershell.exe -NoLogo -NoProfile -NonInteractive -InputFormat None -EncodedCommand " + encoded
 
 
 def main():
@@ -116,7 +119,10 @@ def main():
     sha = git("rev-parse", "--short", "HEAD").decode().strip()
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     release = f"sync-{stamp}-{sha}"
-    command = remote_command(args.remote_root, release)
+    remote_root_posix = args.remote_root.replace("\\", "/").rstrip("/")
+    remote_pack_win = str(PureWindowsPath(args.remote_root) / "_backup" / f"{release}.tar")
+    remote_pack_scp = f"{remote_root_posix}/_backup/{release}.tar"
+    command = remote_command(args.remote_root, release, remote_pack_win)
     files = []
     for entry in git("ls-files", "--stage", "-z").decode("utf-8").split("\0"):
         if not entry:
@@ -136,13 +142,25 @@ def main():
                       "files": files}, ensure_ascii=False, indent=2), flush=True)
     if args.dry_run:
         return
-    with tempfile.TemporaryFile() as stream:
-        with tarfile.open(fileobj=stream, mode="w", dereference=True) as archive:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        pack_path = Path(tmpdir) / f"{release}.tar"
+        with tarfile.open(pack_path, mode="w", dereference=True) as archive:
             for name in files:
                 archive.add(ROOT / name, arcname=name, recursive=False)
-        stream.seek(0)
-        subprocess.run(["ssh", "-T", "-o", "BatchMode=yes", "-F", str(args.ssh_config),
-                        "--", args.host, command], stdin=stream, check=True)
+        subprocess.run(
+            ["ssh", "-n", "-T", "-o", "BatchMode=yes", "-F", str(args.ssh_config), "--", args.host,
+             f'cmd /c if not exist "{PureWindowsPath(args.remote_root) / "_backup"}" mkdir "{PureWindowsPath(args.remote_root) / "_backup"}"'],
+            check=True,
+        )
+        subprocess.run(
+            ["scp", "-q", "-o", "BatchMode=yes", "-F", str(args.ssh_config), str(pack_path),
+             f"{args.host}:{remote_pack_scp}"],
+            check=True,
+        )
+        subprocess.run(
+            ["ssh", "-n", "-T", "-o", "BatchMode=yes", "-F", str(args.ssh_config), "--", args.host, command],
+            check=True,
+        )
 
 
 if __name__ == "__main__":
