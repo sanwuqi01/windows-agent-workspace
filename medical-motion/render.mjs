@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { access, copyFile, mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { existsSync } from 'node:fs';
@@ -50,6 +50,22 @@ async function main([input, target, ...options]) {
     await mkdir(path.join(project, 'assets'), { recursive: true });
     if (html !== path.join(project, 'index.html')) await copyFile(html, path.join(project, 'index.html'));
     await copyFile(path.join(state.appRoot, 'node_modules/gsap/dist/gsap.min.js'), path.join(project, 'assets/gsap.min.js'));
+    // 本地字体：把 fonts/ 下的字库拷进 project/assets/fonts/，供 @font-face 以相对路径加载
+    // （Chromium 会拦截 file:// 与跨源的字体请求，只有同源相对路径可靠）
+    {
+      const fontDir = path.join(state.appRoot, 'fonts');
+      try {
+        await access(fontDir);
+        const target = path.join(project, 'assets/fonts');
+        await mkdir(target, { recursive: true });
+        for (const name of await readdir(fontDir)) {
+          if (!/\.(otf|ttf|woff2?)$/i.test(name)) continue;
+          await copyFile(path.join(fontDir, name), path.join(target, name));
+        }
+      } catch (e) {
+        if (e && e.code !== 'ENOENT') throw e;
+      }
+    }
     const expected = await snapshotExportExpectation(state.appRoot, project);
     if (seconds && (expected.duration !== Number(seconds) || expected.width !== 1080 ||
         expected.height !== 1920 || expected.fps !== 30)) throw new Error('DSH 输出规格与要求不符');

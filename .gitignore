@@ -24,3 +24,8 @@ __pycache__/
 *.wav
 *.zip
 *.log
+medical-motion/fonts/
+medical-motion/styles/*/preview/
+*.otf
+*.ttf
+*.bak-*

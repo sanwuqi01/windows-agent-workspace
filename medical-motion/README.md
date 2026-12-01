@@ -1,4 +1,4 @@
-# 医疗口播代码动效
+﻿# 医疗口播代码动效
 
 DSH 阅读整期已定稿 UTF-8 口播正文，按语义挑选确实适合代码动效的段落，可为零个。每镜保留可定位的连续原文、字符区间、信息关系、屏显原文与断行位置，再编写 HTML、SVG/CSS 和 GSAP 时间线，Win 11 本机的 OpenMotion 将其渲染为全画幅无声 MP4，供剪映插入。默认竖屏 1080×1920、30 fps。
 
@@ -37,6 +37,23 @@ render.cmd examples\shot-design-system.html outputs\sample 7 --layout-qa
 
 镜头使用单文件 HTML，图形和样式内联，动画脚本引用 `assets/gsap.min.js`，渲染时从插件复制；根节点声明画幅、时长及帧率，暂停的 GSAP 时间线注册到同名 `window.__timelines` 键。渲染过程中会执行 HyperFrames 严格检查。若因 HTML 报错中止，已写入的 project 可修改后渲染到另一目录。
 
+## 可调用风格包
+
+`styles\` 下是可复用、可调用的视频包装风格，每个风格自带令牌、主题 CSS、模板、一条命令的生成入口和已渲示例。注册表：`styles\index.json`。
+
+| id | 名称 | 变体 | 入口 |
+|---|---|---|---|
+| `pack-vertical-paper` | 视频包装效果-竖屏-纸感 | `paper` 米黄纸 / `kraft` 牛皮纸 | `python styles\视频包装效果-竖屏-纸感\new_shot.py` |
+
+```powershell
+cd F:\agent\medical-motion
+& python "styles\视频包装效果-竖屏-纸感\new_shot.py" 'F:\agent\out\shot-01' `
+    --title '就诊前' --item '项目名称' --item '报销条件' --item '结算方式' `
+    --foot '问清楚再安排好' --seconds 7 --variant paper
+& cmd /c "render.cmd `"F:\agent\out\shot-01\index.html`" `"F:\agent\out\shot-01-render`" 7"
+```
+
+风格包不依赖 `plan.py` 的自由生成：版式由令牌固定，调用方只填原文文字。细节见各包内 `README.md`。
 ## 视觉规范
 
 规划时，`visual_brief` 只记录信息出现顺序、逐字取自原文的屏显文字和语义断行。新计划只选至少 3 秒、适合图解的原文。生成器统一应用安全区、六档字号、色板与动效节奏，唯一参考样例为 [就诊前清单](examples/shot-design-system.html)。[设计令牌、组件与逐镜验收清单](docs/visual-system.md)
@@ -48,3 +65,4 @@ render.cmd examples\shot-design-system.html outputs\sample 7 --layout-qa
 2026-11-25 在 Win 11 的 DSH desktop profile 查到 `dsh-plugin-openmotion-local@0.2.1`，其 Cordis 配置通过 stdio 启动 `openmotion` MCP 并加载配套技能。安装记录指向上游提交 `34df9b1`，内置 HyperFrames 0.9.7。这里调用该版本的本地渲染接口。生成阶段使用仓库的 DSH headless worker 及其主机模型配置，两阶段通过 HTML 交接。无需安装 Opus 或配置图像、视频生成服务。[上游源码](https://github.com/nexu-io/openmotion/tree/34df9b1aeae201c127ce2f7a1db3f42deed486aa)
 
 代码生成需要 Python 3、相邻的 `tools\dsh-worker.ps1` 及已配置的 DSH worker。独立验证目录可用 `DSH_WORKER_PS1` 指向主机现有脚本。渲染入口使用 DSH 的 Node 和 `%LOCALAPPDATA%\openmotion\install.json` 所指安装。浏览器及 FFmpeg/FFprobe 优先取插件运行环境，缺失时查本机 Edge 和 `%USERPROFILE%\ffmpeg-dl\bin`。其他布局可显式设置 `HYPERFRAMES_BROWSER_PATH`、`HYPERFRAMES_FFMPEG_PATH` 和 `HYPERFRAMES_FFPROBE_PATH`。
+

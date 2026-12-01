@@ -1,5 +1,34 @@
-# DSH 视频工作区
+# F:\agent — Win 11 视频生产路由入口
 
-用户要求根据本期科普生成代码分镜或 OpenMotion 动效时，先从当前任务取得已定稿的完整口播正文，再按 [整期分镜入口](docs/dsh-storyboard.md) 调用 `medical-motion/plan.cmd`。需要同时规划筷子 AI 空镜时使用混合分镜模式。只要求规划时交付计划即可，要求生成动效文件时继续渲染并核对 MP4。
+本目录是广济医疗科普视频生产的 **Win 11 执行工作区**（代码正本为 GitHub `sanwuqi01/windows-agent-workspace` 单一 `main` 分支；业务硬规则与复盘正本维护在云端第二大脑 `至上云端/01_Hemming/3项目/广济医疗科普工作台/`）。
 
-筷子空镜复用同一份计划中的原句、压缩句、机制锚点和风格，提交前沿用现有审阅、试片和抽帧流程。
+**分工原则**：复杂规划与审核由 Mac 主管或 `--model deepseek-v4-pro` 完成；Win 11 DSH 优先调用下表确定性脚本，不再临时手写一次性 `_*.py` 胶水脚本。
+
+## 1. 任务选型路由
+
+| 任务 | 模块 / 入口 | 先读 |
+|---|---|---|
+| 批次原素材定位、`_打标` 复制、1080×1920 转码、`.docx` 标题修复、初始化清单 | `python scripts\batch_intake.py` | `scripts\README.md` |
+| 视频打标、口播剪辑、重点词（`--density 3-4s --min-gap 2`）、中性音效 | `talking-head-auot-cut\工作台环境.cmd` + `workbench.py` | `talking-head-auot-cut\AGENTS.md` |
+| 整期科普代码动效（支持模板直渲 / 纸感风格包）与混合分镜规划 | `medical-motion\plan.cmd` / `styles\视频包装效果-竖屏-纸感\new_shot.py` | `docs\dsh-storyboard.md` · `medical-motion\README.md` |
+| 筷子 AI 空镜与封面（仅走已登录 Edge CDP，先 `probe`） | `kuaizi-empty-shot\...\storyboard.mjs` & `generate.mjs` | `kuaizi-empty-shot\WORKSPACE.md` |
+| 五段章节进度条窄条 MP4（按最终成片字幕对齐） | `chapter-progress-bar\run.cmd` | `chapter-progress-bar\AGENT.md` |
+| 空镜/动效轨回填剪映、草稿结构校验、更新 `交付清单.json` | `python scripts\draft_compose.py` | `scripts\README.md` |
+| 交付看板核验（读取 `交付清单.json` + SHA-256） | `cut-workbench-dashboard`（`/api/cut-workbench/dashboard-v3`） | `cut-workbench-dashboard\README.md` |
+
+## 2. 广济医生 IP 固定串联顺序
+
+`① batch_intake 入库 → ② tagging 打标 → ③ talking-head 单期口播（重点词+音效） → ④ 定标题改名（2–12字） → ⑤ 封面 / 筷子空镜 / 代码动效 / 章节条 → ⑥ draft_compose 回填与校验 → ⑦ 合并并登记单一终稿 + 更新交付清单.json`
+
+- 生产入口统一在 `F:\agent\`；`E:\广济工作台` 为只读历史备份，禁止写入。
+- 目录名 `talking-head-auot-cut` 为既有拼写，保留不改名。
+- 筷子空镜**唯一四段式**：`<口播原句压成一句>，<≤15字机制锚点>。生成合适的3D医学科普动画，画面里不要出现任何文字。`（写实空景改为 `写实摄影空镜`，并加 `画面里不要出现人物`；禁写镜头/打光/色调/画幅词；空镜零真人；新主题先试 1 条抽帧再放量）。
+- 代码动效底边 **≤1450px**（底部留给字幕），屏幕文字逐字取自原文并保留限定词；纸感浅底需同步处理字幕对比。
+
+## 3. 五条不可绕过红线
+
+1. **原素材只读**：`E:\广济医疗-医生IP-原素材\` 绝不改名/覆盖；工作副本禁止硬链接；不把业务素材、字体、凭据、`_edge_live` 提交 Git。
+2. **禁止误调 MCP 与强杀浏览器**：筷子只用 Edge CDP（`generate.mjs probe`），不调用 `kuaizi-atom` MCP；`taskkill msedge`、删除 `_edge_live`、`workbench.py update` 必须先获用户明确同意。
+3. **写草稿前必检**：确认剪映已完全退出且 `draft_content.json` 首字节为 `{`（非 `{` 表示已加密，禁止直接修改）；剪映草稿箱最终只留 1 个最终草稿，操作前备份 `root_meta_info.json`。
+4. **不伪造验收**：返回码 0、结构自检通过只记 `已生成·待验收`；无真实听音不得写 `acoustic_review: heard`，无实机播放不得写 `review`。
+5. **一次一个写入者**：同一任务与同一工作区禁止并发改写；临时诊断脚本不遗留在根目录。

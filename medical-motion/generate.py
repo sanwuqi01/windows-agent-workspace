@@ -20,7 +20,7 @@ def generate_html(source, seconds, visual_brief=None, layout_feedback=None):
 - 1080×1920，30fps，时长 {seconds} 秒，整数秒。
 - 根节点一个：data-composition-id / data-start="0" / data-duration="{seconds}" / data-width="1080" / data-height="1920" / data-fps="30"。
 - window.__timelines = {{ <与 data-composition-id 同名>: paused 的 gsap.timeline }}。
-- 只引用 assets/gsap.min.js；CSS 字体统一 "Microsoft YaHei", sans-serif，不要自己写 @font-face。
+- 只引用 assets/gsap.min.js；CSS 字体统一 "思源宋体", serif，不要自己写 @font-face。
 - 所有样式、图形、时间线内联；不访问网络、不生成配音或媒体。
 - 只允许 tween：transform(x/y/scale/rotate)、opacity、backgroundColor、borderColor、boxShadow、strokeDashoffset。
   绝对禁止 tween：letterSpacing、fontSize、width、height、top、left、margin、padding、borderRadius（HyperFrames --strict 会中止渲染）。
@@ -68,8 +68,10 @@ def generate_html(source, seconds, visual_brief=None, layout_feedback=None):
     # DSH sometimes emits either localized family name in a CSS fallback list.
     # HyperFrames verifies each name individually, even on Windows with YaHei installed.
     font_faces = """<style>
-@font-face { font-family: "Microsoft YaHei"; src: local("Microsoft YaHei") }
-@font-face { font-family: "微软雅黑"; src: local("Microsoft YaHei") }
+@font-face { font-family: "思源宋体"; src: url("assets/fonts/SourceHanSerifSC-Regular.otf"); font-weight: 400 }
+@font-face { font-family: "Source Han Serif SC"; src: url("assets/fonts/SourceHanSerifSC-Regular.otf"); font-weight: 400 }
+@font-face { font-family: "思源宋体"; src: url("assets/fonts/SourceHanSerifSC-Bold.otf"); font-weight: 700 }
+@font-face { font-family: "Source Han Serif SC"; src: url("assets/fonts/SourceHanSerifSC-Bold.otf"); font-weight: 700 }
 </style>"""
     body, count = re.subn(r"</head\s*>", font_faces + "</head>", documents[0][0], count=1, flags=re.IGNORECASE)
     if not count:

@@ -1,0 +1,18 @@
+﻿{
+  "schema": "video-pack/index@1",
+  "styles": [
+    {
+      "id": "pack-vertical-paper",
+      "name": "视频包装效果-竖屏-纸感",
+      "kind": "shot-style",
+      "canvas": "1080x1920@30",
+      "path": "视频包装效果-竖屏-纸感",
+      "entry": "python new_shot.py <out> --title ... --item ... [--foot ...] [--seconds N] [--variant paper|kraft]",
+      "variants": ["paper（米黄纸）", "kraft（牛皮纸，提亮档）"],
+      "tokens": "视频包装效果-竖屏-纸感/tokens.json",
+      "preview": "视频包装效果-竖屏-纸感/preview/",
+      "used_by": "medical-motion 代码动效镜头；口播工程「代码动效」轨",
+      "caveat": "浅底，需处理字幕对比（深墨字幕+米白描边，或底部 35% 压暗带）"
+    }
+  ]
+}
