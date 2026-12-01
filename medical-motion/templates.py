@@ -192,7 +192,7 @@ html, body { margin: 0; width: 1080px; height: 1920px; }
   background: linear-gradient(transparent, rgba(20,14,8,.35)); pointer-events: none;
 }
 .kicker {
-  position: absolute; left: 96px; top: 196px; width: 888px;
+  position: absolute; left: 96px; top: 210px; width: 888px;
   display: flex; justify-content: space-between; align-items: center;
   font-size: 46px; color: var(--mute); line-height: 1.1;
 }
@@ -201,11 +201,11 @@ html, body { margin: 0; width: 1080px; height: 1920px; }
   border-radius: 50%; background: var(--accent); margin-right: 8px;
 }
 .top-rule {
-  position: absolute; left: 96px; top: 266px; width: 888px; height: 1px;
+  position: absolute; left: 96px; top: 278px; width: 888px; height: 1px;
   background: linear-gradient(90deg, var(--accent), var(--edge) 58%, transparent);
   transform-origin: left center;
 }
-.title-mask { position: absolute; left: 96px; top: 306px; width: 888px; overflow: hidden; }
+.title-mask { position: absolute; left: 96px; top: 314px; width: 888px; overflow: hidden; }
 .title { font-size: 92px; font-weight: 700; line-height: 1.18; letter-spacing: 2px; }
 .body { position: absolute; left: 96px; top: 560px; width: 888px; height: 846px; }
 .sub { font-size: 56px; color: var(--mute); height: 78px; }
