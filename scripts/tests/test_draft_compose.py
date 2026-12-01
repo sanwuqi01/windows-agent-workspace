@@ -104,7 +104,9 @@ class DraftComposeTests(unittest.TestCase):
                                "draft=成果/draft_content.json", "cover=封面.png"]), 0)
         self.assertEqual(json.loads((batch / "交付清单.json").read_text(encoding="utf-8"))["episodes"][0]["files"]["cover"], "封面.png")
         repo = Path(__file__).resolve().parents[2]
-        node = subprocess.run(["node", "--input-type=module", "-e",
+        dsh_node = Path.home() / ".dsh/dsh-runtimes/dsh-next-primary-runtime/dependencies/node/bin/node.exe"
+        node_bin = str(dsh_node) if dsh_node.is_file() else "node"
+        node = subprocess.run([node_bin, "--input-type=module", "-e",
             "import {buildData} from './cut-workbench-dashboard/index.js';"
             "console.log(JSON.stringify(buildData().batches[0].episodes[0]))",
             ], env={**os.environ, "WORKBENCH_ROOT": str(self.root)}, cwd=repo, encoding="utf-8", capture_output=True, check=True)
@@ -112,7 +114,7 @@ class DraftComposeTests(unittest.TestCase):
         self.assertTrue(episode["generated"])
         self.assertTrue(episode["reviewed"])
         final.write_text(final.read_text(encoding="utf-8") + " ", encoding="utf-8")
-        node = subprocess.run(["node", "--input-type=module", "-e",
+        node = subprocess.run([node_bin, "--input-type=module", "-e",
             "import {buildData} from './cut-workbench-dashboard/index.js';"
             "console.log(JSON.stringify(buildData().batches[0].episodes[0]))",
             ], env={**os.environ, "WORKBENCH_ROOT": str(self.root)}, cwd=repo, encoding="utf-8", capture_output=True, check=True)

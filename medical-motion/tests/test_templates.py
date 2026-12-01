@@ -63,7 +63,9 @@ for (const code of JSON.parse(require('node:fs').readFileSync(0, 'utf8'))) {
   if (context.window.__timelines['code-01'] !== tl) throw Error('timeline registration failed');
 }
 """
-        subprocess.run(["node", "-e", harness], input=json.dumps(scripts).encode(), check=True)
+        dsh_node = Path.home() / ".dsh/dsh-runtimes/dsh-next-primary-runtime/dependencies/node/bin/node.exe"
+        node_bin = str(dsh_node) if dsh_node.is_file() else "node"
+        subprocess.run([node_bin, "-e", harness], input=json.dumps(scripts).encode(), check=True)
 
     def test_field_boundaries_and_source_qualifiers(self):
         for title in ("待定", "第一段", "标题1", "内容一"):
