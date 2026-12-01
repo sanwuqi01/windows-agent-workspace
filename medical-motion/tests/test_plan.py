@@ -11,6 +11,66 @@ import generate
 
 
 class PlanTests(unittest.TestCase):
+    def test_extract_unique_top_level_object(self):
+        text = '{"a": {"b": "} {"}, "c": []}'
+        expected = json.loads(text)
+        self.assertEqual(plan.extract_json_object("说明\n```json\n" + text + "\n```结束"), expected)
+        self.assertEqual(plan.extract_json_object(text + text), expected)
+        for reply in ('[{"a": 1}]', 'none', '{"outer": {"inner":1}', '{} {"b": 1}', '{"x":1,"x":2}'):
+            with self.subTest(reply=reply), self.assertRaises(ValueError):
+                plan.extract_json_object(reply)
+
+    def test_worker_retries_validation_with_feedback_and_model(self):
+        good = b'{"code_shots":[],"kuaizi_shots":[]}'
+        with mock.patch.object(plan.subprocess, "run", side_effect=[
+            mock.Mock(stdout=b'{}'), mock.Mock(stdout=good)
+        ]) as run:
+            self.assertEqual(plan.worker_plan("原文", False, "model-A"), json.loads(good))
+            self.assertEqual(run.call_count, 2)
+            command = run.call_args.args[0]
+            self.assertEqual(command[command.index("--model") + 1], "model-A")
+            self.assertIn("缺少 code_shots", run.call_args.kwargs["input"].decode())
+        with mock.patch.object(plan.subprocess, "run", return_value=mock.Mock(stdout=b"bad")) as run:
+            with self.assertRaises(ValueError):
+                plan.worker_plan("原文", False)
+            self.assertEqual(run.call_count, 2)
+
+    def test_template_plan_renders_without_html_worker(self):
+        source = "就诊前，问清项目。"
+        fields = {"title": "就诊前", "items": ["问清项目"]}
+        shot = {"source_quote": source, "template": "checklist", "fields": fields, "seconds": 5}
+        raw = {"code_shots": [shot], "kuaizi_shots": []}
+        for changes in ({"template": "missing"}, {"fields": {}},
+                        {"fields": {**fields, "items": ["新增结论"]}}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                plan.validate_plan({**raw, "code_shots": [{**shot, **changes}]}, source, False)
+        with tempfile.TemporaryDirectory() as folder:
+            script, out = Path(folder) / "script", Path(folder).resolve() / "out"
+            script.write_text(source, encoding="utf-8")
+            argv = ["plan.py", str(script), str(out)]
+            with mock.patch.object(plan, "worker_plan", return_value=raw), mock.patch.object(
+                sys, "argv", argv + ["--plan-only", "--theme", "paper", "--subtitle-scrim"]
+            ):
+                plan.main()
+            with mock.patch.object(sys, "argv", argv + ["--resume"]), mock.patch.object(
+                plan, "generate_and_render", side_effect=AssertionError("template used free mode")
+            ), mock.patch.object(plan, "render_html") as render:
+                plan.main()
+            render.assert_called_once_with(out / "code-01.html", out / "code-01", 5, layout_qa=True)
+            self.assertIn('data-composition-id="code-01"', (out / "code-01.html").read_text(encoding="utf-8"))
+            request = json.loads((out / "code-01.request.json").read_text(encoding="utf-8"))
+            self.assertEqual((request["fields"], request["theme"], request["subtitle_scrim"]), (fields, "paper", True))
+
+    def test_free_generation_passes_model_and_theme_to_worker(self):
+        reply = b'<!doctype html><html><head></head><body></body></html>'
+        with mock.patch.object(generate.subprocess, "run", return_value=mock.Mock(stdout=reply)) as call:
+            generate.generate_html("核对", 6, model="deepseek-v4-pro", theme="porcelain", subtitle_scrim=True)
+        self.assertIn("--model", call.call_args.args[0])
+        self.assertIn("deepseek-v4-pro", call.call_args.args[0])
+        prompt = call.call_args.kwargs["input"].decode()
+        self.assertIn("本镜头主题为 porcelain", prompt)
+        self.assertIn("从 y=1450 起", prompt)
+
     def test_zero_shots_and_nonoverlapping_mixed_shots(self):
         source = "先做第一步，再观察变化。这里是另一处画面。"
         self.assertEqual(plan.validate_plan({"code_shots": [], "kuaizi_shots": []}, source, False), ([], []))

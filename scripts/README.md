@@ -1,0 +1,31 @@
+# 广济视频生产脚本
+
+从仓库根目录运行以下命令。脚本使用 Python 3 标准库，路径示例采用 Windows 写法。
+
+## 定位与入库
+
+```bat
+python scripts\batch_intake.py locate --batch 第七批 --search-roots E:\广济医疗-医生IP-原素材
+python scripts\batch_intake.py intake --source E:\广济医疗-医生IP-原素材\第七批 --work-dir F:\工作副本\第七批 --fix-docx --transcode-dir F:\转码\第七批
+```
+
+`--search-roots` 接受逗号分隔的目录。入库复制源目录第一层视频和 Word 文档，返回 JSON 摘要，首次创建空的交付清单。`--fix-docx` 在副本中修复短标题，保留原始文档备份。探测和转码可分别用 `--ffprobe`、`--ffmpeg` 指定程序。
+
+## 草稿校验、回填与登记
+
+```bat
+python scripts\draft_compose.py verify-draft F:\草稿\初剪\draft_content.json --json
+python scripts\draft_compose.py overlay --draft F:\草稿\初剪\draft_content.json --clips F:\分镜\clips.json --out F:\草稿\终稿
+python scripts\draft_compose.py ledger --batch-dir F:\工作副本\第七批 --subject 就诊准备 --episode 01 --dst 01_打标.mp4 --set files.draft=F:\草稿\终稿\draft_content.json --add-shot F:\分镜\镜01.mp4
+```
+
+`verify-draft --base-dir` 可指定相对素材路径的基准。退出剪映后执行回填，输出目录须全新。`clips.json` 示例为 `[{"path":"镜01.mp4","start_sec":3.5,"duration_sec":5.0,"label":"镜01"}]`，相对路径以清单所在目录为准。实际播放验收后，将 `--reviewer 姓名` 加到登记命令，脚本核验最终草稿并登记对应文件的 SHA-256。
+
+## 受控部署
+
+```sh
+python3 scripts/deploy_to_win11.py --dry-run
+python3 scripts/deploy_to_win11.py --ssh-config ../office-agent-setup/ssh_config --host office-win11 --remote-root F:/agent
+```
+
+默认要求 Git 工作区干净。`--allow-dirty` 允许使用已跟踪文件的工作副本，未跟踪文件须先纳入版本管理才会进入发版清单。`--dry-run` 在本地列出文件和目标。正式执行通过 SSH 传输 tar，先将目标上所有待替换文件备份至 `_backup/sync-<UTC时间>-<提交号>/`，再逐文件更新。部署中断时可根据清单与备份核对已更新文件。

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import unicodedata
 
+import templates
 from generate import MODULE, generate_and_render, render_html
 
 
@@ -25,6 +26,30 @@ def parse_json(value):
     return json.loads(value, object_pairs_hook=unique_object)
 
 
+def extract_json_object(reply):
+    """Skip surrounding prose and consume each decoded container as a whole."""
+    decoder = json.JSONDecoder(object_pairs_hook=unique_object)
+    found = None
+    offset = 0
+    for match in re.finditer(r"[\[{]", reply):
+        if match.start() < offset:
+            continue
+        try:
+            value, offset = decoder.raw_decode(reply, match.start())
+        except json.JSONDecodeError as error:
+            # Do not accept a nested object out of a truncated JSON plan.
+            if re.match(r'\{\s*"|\[\s*[\[{"]', reply[match.start():]):
+                raise ValueError(f"JSON 结构不完整：{error.msg}") from error
+            continue
+        if isinstance(value, dict):
+            if found is not None and value != found:
+                raise ValueError("DSH 返回多个不同的顶层 JSON 对象")
+            found = value
+    if found is None:
+        raise ValueError("DSH 未返回顶层 JSON 对象")
+    return found
+
+
 def locate(source, quote):
     """Find one exact passage, allowing whitespace differences in the model reply."""
     if not isinstance(quote, str) or not quote.strip():
@@ -37,9 +62,10 @@ def locate(source, quote):
     return matches[0].span()
 
 
-def worker_plan(source, mixed):
+def worker_plan(source, mixed, model=None):
     prompt = f"""你是医疗科普视频分镜规划者。阅读下面整期已定稿的口播正文，只返回一个 JSON 对象，不加 Markdown 或解释。
-JSON 格式：{{"code_shots":[{{"source_quote":"原文连续片段","visual_brief":"信息关系、逐条原文屏显文字和语义断行","seconds":6}}],"kuaizi_shots":[{{"source_sentence":"原文连续片段","summary":"忠实压缩句","anchor":"1–15字单一可视机制或物象","style":"medical3d"}}]}}。
+JSON 格式：{{"code_shots":[{{"source_quote":"原文连续片段","template":"checklist","fields":{{"title":"原文短语","items":["原文要点"]}},"seconds":6}}],"kuaizi_shots":[{{"source_sentence":"原文连续片段","summary":"忠实压缩句","anchor":"1–15字单一可视机制或物象","style":"medical3d"}}]}}。
+每个 code_shots 优先给出 template 和 fields。fields 均含 title，可选 kicker、index_label。checklist 用 items (1–4)，steps 用 items (2–4)，均可加 sub、foot；compare 用 left_label、left_items、right_label、right_items（每栏 1–3 项）；negation 用 wrong、right，可加 points（1–2）；compare 和 negation 可加 foot；takeaway 用 points（1–3）和 conclusion。列表字段必须是字符串数组。屏显字段逐字取自 source_quote，保留限定词，以 / 标注语义断行，每行至多9个全角字，双栏文字更短。仅五种版式均无法表达时省略 template 和 fields，写 visual_brief 供自由生成。
 code_shots 每镜只讲一件事。可选并列列举（2–4 项）、条件或因果链、前后对比、步骤流程、否定结论或原文自带的数量结构。选择最少的必要镜头，可为零。跳过纯铺垫、悬念、自我介绍、号召、合规收束、抽象泛谈、与已有空镜同义或不足 3 秒的段落。seconds 为 3–30 的整数。
 visual_brief 只写信息结构：先讲什么关系、再讲什么、最后落到原文哪句。用中文引号逐条标明直接取自原文的屏幕文字，需要断行时用 / 标出语义边界，每行最多 9 个全角字，每镜最多 12 个词块。保留原文的条件、否定、数量、单位和不确定性，不补医学结论。6 秒最多 3 拍，7 秒最多 4 拍。不要写颜色、材质、光影、镜头语言、组件数量、坐标或动效轨迹；由项目视觉规范统一决定。
 每个 source_quote/source_sentence 必须是正文中唯一可定位的连续原文，保留原字词、否定、条件、数字和标点；不同镜头的原文范围不能重叠，也不能重复同一片段。不要为了凑镜头数量选抽象泛谈、重复表达或没有可靠视觉映射的句子。
@@ -47,16 +73,22 @@ visual_brief 只写信息结构：先讲什么关系、再讲什么、最后落�
 全文如下：
 {source}
 """
-    result = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-         "-File", str(Path(os.environ.get("DSH_WORKER_PS1", MODULE.parent / "tools" / "dsh-worker.ps1"))), "--stdin"],
-        input=prompt.encode("utf-8"), stdout=subprocess.PIPE, check=True, timeout=900,
-    )
-    reply = result.stdout.decode("utf-8-sig").strip()
-    match = re.fullmatch(r"(?:```(?:json)?\s*)?(\{.*\})(?:\s*```)?", reply, re.DOTALL | re.IGNORECASE)
-    if not match:
-        raise ValueError("DSH 未返回单个 JSON 对象，未保存计划")
-    return parse_json(match[1])
+    worker = Path(os.environ.get("DSH_WORKER_PS1", MODULE.parent / "tools" / "dsh-worker.ps1"))
+    command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+               "-File", str(worker), "--stdin"]
+    if model:
+        command.extend(["--model", model])
+    for attempt in range(2):
+        result = subprocess.run(command, input=prompt.encode("utf-8"), stdout=subprocess.PIPE,
+                                check=True, timeout=900)
+        try:
+            raw = extract_json_object(result.stdout.decode("utf-8-sig"))
+            validate_plan(raw, source, mixed)
+            return raw
+        except ValueError as error:
+            if attempt:
+                raise
+            prompt += f"\n上次计划未通过检查：{error}。请修正后重新返回完整 JSON。\n"
 
 
 def validate_plan(raw, source, mixed, *, legacy=False):
@@ -70,23 +102,32 @@ def validate_plan(raw, source, mixed, *, legacy=False):
         if not isinstance(shot, dict):
             raise ValueError("代码镜头格式错误")
         quote, brief, seconds = (shot.get(key) for key in ("source_quote", "visual_brief", "seconds"))
-        if not isinstance(brief, str) or len(brief.strip()) < 20:
-            raise ValueError(f"代码镜头 {index} 缺少可执行视觉说明")
-        if re.search(r"16\s*[:：/]\s*9|1920\s*[×xX*]\s*1080|横屏", brief):
-            raise ValueError(f"代码镜头 {index} 视觉说明误写横屏，应为 9:16、1080×1920")
         start, end = locate(source, quote)
-        if not legacy:
-            # A medical label such as “胶囊” can be legitimate on-screen source text.
-            directions = re.sub(r'“([^”]+)”|「([^」]+)」|"([^"]+)"',
-                                lambda m: "" if m[m.lastindex].replace("/", "") in quote else m[0], brief)
-            if re.search(r"深青|渐变底|胶囊|微光|描边动画|悬浮|发光|色调|摄影|镜头|体积光|景深", directions):
-                raise ValueError(f"代码镜头 {index} 的 visual_brief 写了美术描述，应只写信息结构")
+        has_template = "template" in shot or "fields" in shot
+        if has_template:
+            templates.render_template_html(shot.get("template"), shot.get("fields"), seconds,
+                                           source_quote=source[start:end])
+        if not has_template or brief is not None:
+            if not isinstance(brief, str) or len(brief.strip()) < 20:
+                raise ValueError(f"代码镜头 {index} 缺少可执行视觉说明")
+            if re.search(r"16\s*[:：/]\s*9|1920\s*[×xX*]\s*1080|横屏", brief):
+                raise ValueError(f"代码镜头 {index} 视觉说明误写横屏，应为 9:16、1080×1920")
+            if not legacy:
+                # A medical label such as “胶囊” can be legitimate on-screen source text.
+                directions = re.sub(r'“([^”]+)”|「([^」]+)」|"([^"]+)"',
+                                    lambda m: "" if m[m.lastindex].replace("/", "") in quote else m[0], brief)
+                if re.search(r"深青|渐变底|胶囊|微光|描边动画|悬浮|发光|色调|摄影|镜头|体积光|景深", directions):
+                    raise ValueError(f"代码镜头 {index} 的 visual_brief 写了美术描述，应只写信息结构")
         minimum = 2 if legacy else 3
         if type(seconds) is not int or not minimum <= seconds <= 30:
             raise ValueError(f"代码镜头 {index} 时长应为 {minimum}–30 秒整数")
         intervals.append((start, end))
         codes.append({"id": f"code-{index:02d}", "source_quote": source[start:end], "start": start,
-                      "end": end, "visual_brief": brief.strip(), "seconds": seconds})
+                      "end": end, "seconds": seconds})
+        if brief is not None:
+            codes[-1]["visual_brief"] = brief.strip()
+        if has_template:
+            codes[-1].update(template=shot["template"], fields=shot["fields"])
     for index, shot in enumerate(raw["kuaizi_shots"], 1):
         if not isinstance(shot, dict):
             raise ValueError("AI 空镜格式错误")
@@ -124,6 +165,9 @@ def main():
     parser.add_argument("--plan-only", action="store_true", help="只保存分镜计划，不生成 MP4")
     parser.add_argument("--resume", action="store_true", help="读取已有 storyboard.json 继续生成")
     parser.add_argument("--mixed", action="store_true", help="额外规划筷子 AI 空镜候选，不调用筷子")
+    parser.add_argument("--model", default=os.environ.get("DSH_PLAN_MODEL"))
+    parser.add_argument("--theme", choices=("obsidian", "porcelain", "paper", "kraft", "dark-teal"))
+    parser.add_argument("--subtitle-scrim", action="store_true")
     args = parser.parse_args()
     source = args.manuscript.read_text(encoding="utf-8-sig").strip()
     if not source:
@@ -144,19 +188,26 @@ def main():
     else:
         if output.exists():
             parser.error("输出目录已存在；续跑请使用 --resume")
-        raw = worker_plan(source, args.mixed)
+        raw = worker_plan(source, args.mixed, args.model)
         codes, ai = validate_plan(raw, source, args.mixed)
         output.mkdir(parents=True)
         plan = {"schema_version": 2, "source_sha256": digest, "mixed": args.mixed,
+                "theme": args.theme or "obsidian", "subtitle_scrim": args.subtitle_scrim,
                 "code_shots": codes, "kuaizi_shots": ai}
         plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(plan_path)
     if args.plan_only:
         return
+    theme = args.theme or plan.get("theme", "obsidian")
+    scrim = theme == "porcelain" or (theme in ("paper", "kraft") and
+                                    (args.subtitle_scrim or plan.get("subtitle_scrim", False)))
     for shot in codes:
         target = output / shot["id"]
         request_path = output / f"{shot['id']}.request.json"
-        request = {key: shot[key] for key in ("source_quote", "start", "end", "visual_brief", "seconds")}
+        request = {key: shot[key] for key in ("source_quote", "start", "end", "visual_brief", "seconds",
+                                                   "template", "fields") if key in shot}
+        if "template" in shot or theme not in ("obsidian", "dark-teal"):
+            request.update(theme=theme, subtitle_scrim=scrim)
         if request_path.exists():
             if parse_json(request_path.read_text(encoding="utf-8")) != request:
                 raise ValueError(f"{shot['id']} 方案已变更；旧 HTML/MP4 不能续用，请在新输出目录重新规划")
@@ -170,10 +221,17 @@ def main():
         saved_html = target / "project" / "index.html"
         html_path = output / f"{shot['id']}.html"
         existing = saved_html if saved_html.is_file() else html_path
-        if existing.is_file():
+        if "template" in shot:
+            document = templates.render_template_html(shot["template"], shot["fields"], shot["seconds"],
+                theme=request["theme"], composition_id=shot["id"], source_quote=shot["source_quote"],
+                subtitle_scrim=request["subtitle_scrim"])
+            html_path.write_text(document, encoding="utf-8")
+            render_html(html_path, target, shot["seconds"], layout_qa=True)
+        elif existing.is_file():
             render_html(existing, target, shot["seconds"], layout_qa=plan["schema_version"] == 2)
         else:
-            generate_and_render(shot["source_quote"], shot["seconds"], shot["visual_brief"], html_path, target)
+            generate_and_render(shot["source_quote"], shot["seconds"], shot["visual_brief"], html_path, target,
+                                model=args.model, theme=theme, subtitle_scrim=scrim)
         print(target / "motion.mp4")
 
 

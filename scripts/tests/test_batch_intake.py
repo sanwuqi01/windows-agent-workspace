@@ -1,0 +1,130 @@
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "batch_intake.py"
+spec = importlib.util.spec_from_file_location("batch_intake", SCRIPT)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+
+def make_docx(path, title):
+    xml = f'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>{title}</w:t></w:r></w:p></w:body></w:document>'
+    with zipfile.ZipFile(path, "w") as doc:
+        doc.writestr("word/document.xml", xml)
+
+
+class BatchIntakeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.source = self.root / "raw" / "batch-A"
+        self.work = self.root / "work" / "batch-A"
+        self.source.mkdir(parents=True)
+
+    def test_locate_requires_unique_exact_directory(self):
+        self.assertEqual(module.locate("batch-A", [self.root / "raw"]), self.source.resolve())
+        with self.assertRaises(ValueError):
+            module.locate("batch-B", [self.root])
+        duplicate = self.root / "other" / "batch-A"
+        duplicate.mkdir(parents=True)
+        with self.assertRaises(ValueError):
+            module.locate("batch-A", [self.root])
+
+    def test_copy_checksum_case_extensions_and_retry(self):
+        (self.source / "one.MP4").write_bytes(b"video-one")
+        (self.source / "two.mov").write_bytes(b"video-two")
+        (self.source / "nested").mkdir()
+        (self.source / "nested" / "skip.mp4").write_bytes(b"skip")
+        result = module.intake(self.source, self.work, None, False, None, "missing-test-probe", "ffmpeg")
+        self.assertEqual({r["dst"] for r in result["videos"]}, {"one_打标.MP4", "two_打标.mov"})
+        for row in result["videos"]:
+            self.assertEqual(row["sha256"], module.digest(self.work / row["dst"]))
+        self.assertEqual(json.loads((self.work / "交付清单.json").read_text(encoding="utf-8")), {"version": 1, "batch": "batch-A", "episodes": []})
+        module.intake(self.source, self.work, None, False, None, "missing-test-probe", "ffmpeg")
+        (self.work / "one_打标.MP4").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "differs"):
+            module.intake(self.source, self.work, None, False, None, "missing-test-probe", "ffmpeg")
+        self.assertEqual((self.source / "one.MP4").read_bytes(), b"video-one")
+
+    def test_docx_fix_backup_and_retry(self):
+        (self.source / "v.mp4").write_bytes(b"v")
+        doc = self.source / "title.docx"
+        make_docx(doc, "早餐建议")
+        result = module.intake(self.source, self.work, None, False, None, "missing-test-probe", "ffmpeg")
+        self.assertFalse(result["has_title"]["title.docx"])
+        result = module.intake(self.source, self.work, None, True, None, "missing-test-probe", "ffmpeg")
+        self.assertTrue(result["has_title"]["title.docx"])
+        self.assertEqual(result["fixed_docx"], ["title.docx"])
+        self.assertEqual(module.digest(doc), module.digest(self.work / "title.orig.docx"))
+        with zipfile.ZipFile(self.work / "title.docx") as fixed:
+            self.assertIn("标题：早餐建议", fixed.read("word/document.xml").decode())
+        result = module.intake(self.source, self.work, None, True, None, "missing-test-probe", "ffmpeg")
+        self.assertEqual(result["fixed_docx"], [])
+
+    def test_docx_preserves_namespace_prefix_references(self):
+        (self.source / "v.mp4").write_bytes(b"v")
+        doc = self.source / "title.docx"
+        xml = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:w14="urn:example" mc:Ignorable="w14"><w:body><w:p><w:r><w:t>短标题</w:t></w:r></w:p></w:body></w:document>'
+        with zipfile.ZipFile(doc, "w") as archive:
+            archive.writestr("word/document.xml", xml)
+        module.intake(self.source, self.work, None, True, "custom-batch", "missing-test-probe", "ffmpeg")
+        with zipfile.ZipFile(self.work / "title.docx") as archive:
+            fixed = archive.read("word/document.xml").decode()
+        self.assertIn('mc:Ignorable="w14"', fixed)
+        self.assertIn("标题：短标题", fixed)
+        self.assertEqual(json.loads((self.work / "交付清单.json").read_text(encoding="utf-8"))["batch"], "custom-batch")
+
+    def test_overlap_and_existing_ledger_are_safe(self):
+        (self.source / "v.mp4").write_bytes(b"v")
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            module.intake(self.source, self.source / "child", None, False, None, "missing-test-probe", "ffmpeg")
+        self.work.mkdir(parents=True)
+        ledger = self.work / "交付清单.json"
+        ledger.write_text(json.dumps({"version": 1, "batch": "batch-A", "episodes": [{"subject": "s", "episode": "01", "dst": "x"}]}))
+        module.intake(self.source, self.work, None, False, None, "missing-test-probe", "ffmpeg")
+        self.assertEqual(len(json.loads(ledger.read_text(encoding="utf-8"))["episodes"]), 1)
+
+    def test_existing_hard_link_to_source_is_rejected(self):
+        original = self.source / "v.mp4"
+        original.write_bytes(b"v")
+        self.work.mkdir(parents=True)
+        os.link(original, self.work / "v_打标.mp4")
+        with self.assertRaisesRegex(ValueError, "hard-linked"):
+            module.intake(self.source, self.work, None, False, None, "missing-test-probe", "ffmpeg")
+
+    def test_transcode_uses_video_h264_audio_copy_and_verified_retry(self):
+        (self.source / "wide.mov").write_bytes(b"wide")
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append(args)
+            if args[0] == "probe":
+                size = (1000, 500) if str(args[-1]).endswith("wide_打标.mov") else (1080, 1920)
+                return type("Result", (), {"stdout": json.dumps({"streams": [{"width": size[0], "height": size[1]}]})})()
+            Path(args[-1]).write_bytes(b"transcoded")
+            return type("Result", (), {"stdout": ""})()
+
+        with patch.object(module.subprocess, "run", side_effect=fake_run):
+            result = module.intake(self.source, self.work, self.root / "transcoded", False, None, "probe", "encode")
+            self.assertEqual(len(result["transcoded"]), 1)
+            encode = next(args for args in calls if args[0] == "encode")
+            self.assertEqual(encode[encode.index("-c:v") + 1], "libx264")
+            self.assertEqual(encode[encode.index("-c:a") + 1], "copy")
+            module.intake(self.source, self.work, self.root / "transcoded", False, None, "probe", "encode")
+            self.assertEqual(sum(args[0] == "encode" for args in calls), 1)
+        Path(result["transcoded"][0]).write_bytes(b"tampered")
+        with patch.object(module.subprocess, "run", side_effect=fake_run):
+            with self.assertRaisesRegex(ValueError, "differs"):
+                module.intake(self.source, self.work, self.root / "transcoded", False, None, "probe", "encode")
+
+
+if __name__ == "__main__":
+    unittest.main()

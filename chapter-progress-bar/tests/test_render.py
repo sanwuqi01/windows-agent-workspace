@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import chapters_payload, style_payload, write_json
+from helpers import FONT_PATH, chapters_payload, style_payload, write_json
 from PIL import Image
 
 from chapterbar.errors import ConfigError
@@ -149,19 +149,19 @@ class RenderTest(unittest.TestCase):
             self._renderer(payload=payload, style_overrides={"font_size": 34, "height": 60})
 
     def test_missing_glyphs_detected(self) -> None:
-        font = load_font("C:/Windows/Fonts/msyh.ttc", 30)
+        font = load_font(FONT_PATH, 30)
         self.assertEqual(missing_glyphs(font, "早餐怎么吃", 30), [])
         self.assertIn("\ue123", missing_glyphs(font, "早\ue123餐", 30))
 
     def test_wrap_text_respects_width(self) -> None:
-        font = load_font("C:/Windows/Fonts/msyh.ttc", 30)
+        font = load_font(FONT_PATH, 30)
         lines = wrap_text(font, "一二三四五六七八", 100)
         self.assertGreater(len(lines), 1)
         for line in lines:
             self.assertLessEqual(font.getlength(line), 100)
 
     def test_wrap_text_balances_orphan_char(self) -> None:
-        font = load_font("C:/Windows/Fonts/msyh.ttc", 30)
+        font = load_font(FONT_PATH, 30)
         lines = wrap_text(font, "男性不育更专业", 196)  # 7 字，30px 下 6 字一行放得下
         self.assertEqual([len(line) for line in lines], [4, 3])
         self.assertEqual("".join(lines), "男性不育更专业")

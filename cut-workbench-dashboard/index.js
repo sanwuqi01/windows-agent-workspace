@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
-const ROOT = 'F:\\agent';
+const ROOT = process.env.WORKBENCH_ROOT || 'F:\\agent';
 
 function list(dir, optional = false) {
   try { return fs.readdirSync(dir, { withFileTypes: true }); }

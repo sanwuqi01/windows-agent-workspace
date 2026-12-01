@@ -5,6 +5,7 @@ rem
 rem  Usage (local Windows, or over SSH from another machine):
 rem    dsh-worker.cmd "rename the 12 shots to jing01..jing12"
 rem    echo TASK TEXT | dsh-worker.cmd -
+rem    dsh-worker.cmd --model deepseek-v4-pro "TASK"   override model ID
 rem    dsh-worker.cmd --json "TASK"            machine-readable event stream
 rem    dsh-worker.cmd --session-id s-abc "continue the previous task"
 rem

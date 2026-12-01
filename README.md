@@ -4,7 +4,8 @@
 
 | 路径 | 职责与使用条件 |
 |---|---|
-| [medical-motion/](medical-motion/README.md) | DSH 从整期科普稿选出适合图解的原句，用 OpenMotion 导出逐镜 HTML 和无声 MP4；混合分镜计划也可交给筷子生成 AI 空镜。 |
+| [medical-motion/](medical-motion/README.md) | DSH 从整期科普稿选出适合图解的原句，优先用清单、步骤、双栏对比、误区否定、结论五种模板直出 HTML，经 OpenMotion 输出无声 MP4。支持曜石黑、白瓷、米黄纸和牛皮纸主题，非标镜头回退自由生成。 |
+| [scripts/](scripts/README.md) | 批次定位与独立入库、草稿回填及校验、交付清单登记、备份后同步受管代码。 |
 | `chapter-progress-bar/` | DSH 从打标文案提炼五段，工具检查章节、按最终字幕对时，生成可放到剪映轨道上的 MP4。带合成示例和测试。 |
 | `cut-workbench-dashboard/` | DSH 工作台插件，按[批次交付清单](cut-workbench-dashboard/README.md)核对单期产物，分别展示草稿已生成和人工已验收。 |
 | `kuaizi-empty-shot/` | 独立的分镜计划生成器 storyboard.mjs；调用平台的生成、下载与浏览器登录适配器保留在生产机；[现有 Edge 素材中心选页修复](kuaizi-empty-shot/edge-routing/README.md)可只读核对或重建。 |
@@ -28,4 +29,4 @@ run.cmd demo --out-dir outputs/demo16s
 
 1. 从 main 建功能分支，改对应模块；PR 中写清输入、测试和会替换的文件。
 2. 在独立检出目录用示例验收。依赖本机配置的模块，沿用已有部署；不要把模型、凭据、浏览器资料、真实文案、任务或交付物提交进来。
-3. 合并后记录提交号。生产任务结束后，先比对拟替换文件与当前运行版本，保留本机改动和上版副本，只更新本次确认的模块。仓库没有自动部署，禁止在运行目录直接覆盖或强制拉取。
+3. 合并后记录提交号。生产任务结束后，先比对拟替换文件与当前运行版本，保留本机改动和上版副本，只更新本次确认的模块。使用受控部署脚本预览文件清单，并保留远端备份。

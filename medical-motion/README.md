@@ -12,9 +12,13 @@ plan.cmd C:\work\final-script.txt outputs\episode-02 --plan-only --mixed
 plan.cmd C:\work\final-script.txt outputs\episode-02 --resume
 ```
 
+可用 `--model deepseek-v4-pro` 覆盖规划模型（默认读取 `DSH_PLAN_MODEL`）。结构化镜头的 `template` 与 `fields` 由本地模板引擎校验并渲染。
+
+`--theme` 支持 `obsidian`（默认）、`dark-teal`（曜石别名）、`porcelain`、`paper` 和 `kraft`。`--subtitle-scrim` 为浅底镜头增加底部压暗带，白瓷默认带压暗。主题与开关随计划保存，模板镜头的请求记录同时保存 fields 和渲染选项。
+
 首次运行保存 `storyboard.json`，默认依次生成 `code-01\motion.mp4` 等镜头。`--plan-only` 仅规划，`--resume` 使用既有计划继续；逐镜跳过方案未变的已完成 MP4，重用已生成 HTML，失败的渲染可在原目录重试。每镜的 `code-XX.request.json` 记录原文、位置、视觉说明与时长；若这些字段改动，旧 HTML/MP4 不再复用，应开新输出目录。正文改动后也需重新规划。空的 `code_shots` 是有效结果，不会生成 MP4。
 
-`storyboard.json` 新计划使用 `schema_version: 2`，并包含 `source_sha256`、`mixed`、`code_shots`、`kuaizi_shots`。代码镜头项为 `{id, source_quote, start, end, visual_brief, seconds}`；筷子候选项为 `{source_sentence, summary, anchor, style, start, end}`。`start` 和 `end` 是从去掉整稿首尾空白后的正文计算的 Python 字符偏移，`end` 不包含在区间中。所有引文必须唯一定位，镜头区间互不重叠。`--mixed` 只让 DSH 额外规划适合 3D 医疗或温暖写实画面的 AI 空镜候选，可为零条；不会调用筷子或渲染 AI 空镜。`summary` 是忠实压缩句，末尾标点自动去除，小数点保留；`anchor` 是 1–15 字、不含标点的单一可视机制或物象，`style` 仅 `medical3d` / `warmReal`。
+`storyboard.json` 新计划使用 `schema_version: 2`，并包含 `source_sha256`、`mixed`、`code_shots`、`kuaizi_shots`。代码镜头保存 `id, source_quote, start, end, seconds`。模板镜头另存 `template, fields`，自由生成镜头另存 `visual_brief`；筷子候选项为 `{source_sentence, summary, anchor, style, start, end}`。`start` 和 `end` 是从去掉整稿首尾空白后的正文计算的 Python 字符偏移，`end` 不包含在区间中。所有引文必须唯一定位，镜头区间互不重叠。`--mixed` 只让 DSH 额外规划适合 3D 医疗或温暖写实画面的 AI 空镜候选，可为零条；不会调用筷子或渲染 AI 空镜。`summary` 是忠实压缩句，末尾标点自动去除，小数点保留；`anchor` 是 1–15 字、不含标点的单一可视机制或物象，`style` 仅 `medical3d` / `warmReal`。
 
 逐镜检查计划、屏幕文字、图形关系和原文，再按最终口播的起止点放入剪映工程。3D AI 空镜继续沿用原有筷子生产流程。
 
@@ -58,7 +62,7 @@ cd F:\agent\medical-motion
 
 规划时，`visual_brief` 只记录信息出现顺序、逐字取自原文的屏显文字和语义断行。新计划只选至少 3 秒、适合图解的原文。生成器统一应用安全区、六档字号、色板与动效节奏，唯一参考样例为 [就诊前清单](examples/shot-design-system.html)。[设计令牌、组件与逐镜验收清单](docs/visual-system.md)
 
-新生成的镜头在严格渲染前检查两帧：时长的 60% 和结束前 0.5 秒。遇到版式错误时，DSH 根据具体原因重新生成一次。再次失败会保留项目 HTML，可编辑后续跑。旧版 `schema_version: 1` 计划仍可续跑；已存的旧 HTML 沿用原渲染检查。直接渲染手写 HTML 时可像上例一样显式开启版式检查。逐镜复核屏幕文字、限定词、断行及节奏，确认后再放入剪映。
+新镜头在严格渲染前检查三帧，采样点为全片时长的 35%、65% 和结束前 0.4 秒。截图与报告保存在镜头目录的 `layout-qa/` 下。自由生成遇到版式错误时，DSH 根据具体原因重新生成一次。再次失败会保留项目 HTML，可编辑后续跑。旧版 `schema_version: 1` 计划仍可续跑；已存的旧 HTML 沿用原渲染检查。直接渲染手写 HTML 时可像上例一样显式开启版式检查。逐镜复核屏幕文字、限定词、断行及节奏，确认后再放入剪映。
 
 ## 与生产机的连接
 

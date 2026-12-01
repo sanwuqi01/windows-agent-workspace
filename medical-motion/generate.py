@@ -11,7 +11,7 @@ import tempfile
 MODULE = Path(__file__).resolve().parent
 
 
-def generate_html(source, seconds, visual_brief=None, layout_feedback=None):
+def generate_html(source, seconds, visual_brief=None, layout_feedback=None, *, model=None, theme="obsidian", subtitle_scrim=False):
     worker = Path(os.environ.get("DSH_WORKER_PS1", MODULE.parent / "tools" / "dsh-worker.ps1"))
     example = (MODULE / "examples" / "shot-design-system.html").read_text(encoding="utf-8")
     prompt = f"""根据以下医疗科普口播，编写一个竖屏无声插入镜头。只输出完整 HTML，不要解释。
@@ -30,15 +30,12 @@ def generate_html(source, seconds, visual_brief=None, layout_feedback=None):
 - 左右安全边 96px，内容宽 888px；内容顶起 196px；内容底边不超过 1450px（1450 以下留给字幕，禁止放内容）。
 - 字号只用这几档：104 / 92 / 76 / 62 / 56 / 46（px）。不得出现 23/30/36 等中间值，正文不得小于 46px。
 - 一行不超过 9 个全角字；需要换行时在语义边界用 <br>，不要让浏览器自动折行。
-- 底色：radial-gradient(140% 78% at 50% 0%, #123c42 0%, #0a2328 44%, #061418 100%)；
-  另加一层底部辉光 radial-gradient(70% 44% at 50% 96%, rgba(88,224,196,0.14), transparent 70%)。
-- 唯一强调色 #58E0C4（mint）；否定/排除才用 #FF8F7A；其余白 #F3FBF9 与次要 #B9D6D2。
-- 卡片：linear-gradient(180deg, rgba(24,66,70,.92), rgba(14,42,46,.92))，1px rgba(112,196,184,.3) 描边，
-  0 24px 60px rgba(0,0,0,.34) + inset 0 1px 0 rgba(255,255,255,.07)，圆角 30–34px。
-- 条目字少（≤4 字）时用纯排版式条目行（888 宽 + 上方 1px 分隔线 + 18px 圆点 + 大字），不要撑成空卡片。
-- 标题与内容之间、内容与结论之间各放一条 1px 渐变分隔线。
-- 动效节奏：eyebrow 0s/0.45s → 标题 0.12s/0.6s → 主体 0.95s 起逐项 stagger 0.42–0.86s（单项 0.42–0.52s）
-  → 分隔线 0.5s → 结论 0.5–0.6s；6 秒最多 3 个信息拍，7 秒最多 4 个信息拍；更短时合并或提前入场并留出阅读时间。ease 用 power3.out，描边用 power2.inOut。
+- 按以下 v2 视觉规范采用默认 obsidian 主题与黄金样例，执行其中全部空间、动效和黑名单规则。
+{(MODULE / "docs" / "visual-system.md").read_text(encoding="utf-8")}
+
+本镜头主题为 {theme}。按 v2 对应主题设置画布与卡片。白瓷使用 #F7F6F2 至 #EFECE6、#FFFFFF 卡片、#0F766E 和 #E11D48。
+{(MODULE / "styles" / "视频包装效果-竖屏-纸感" / "theme.css").read_text(encoding="utf-8").split("/* ---------- 4.")[0] if theme in ("paper", "kraft") else ""}
+{"从 y=1450 起添加柔和渐变字幕压暗带，标 data-background。" if subtitle_scrim or theme == "porcelain" else ""}
 
 【内容约束】
 - 屏幕文字只能取自下面的原文；不得新增数字、比例、金额、范围、结论或样例文案；标题也须逐字取自原文。最多 12 个词块，不用 emoji 或图标字体。
@@ -56,7 +53,7 @@ def generate_html(source, seconds, visual_brief=None, layout_feedback=None):
 """
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-         "-File", str(worker), "--stdin"], input=prompt.encode("utf-8"),
+         "-File", str(worker), "--stdin", *(["--model", model] if model else [])], input=prompt.encode("utf-8"),
         stdout=subprocess.PIPE, check=True, timeout=600,
     )
     reply = result.stdout.decode("utf-8-sig").strip()
@@ -98,13 +95,16 @@ def render_html(html_path, output, seconds, *, layout_qa=False):
     result.check_returncode()
 
 
-def generate_and_render(source, seconds, brief, html_path, target):
-    html_path.write_text(generate_html(source, seconds, brief), encoding="utf-8")
+def generate_and_render(source, seconds, brief, html_path, target, *, model=None, theme="obsidian", subtitle_scrim=False):
+    options = {"model": model} if model else {}
+    if theme != "obsidian" or subtitle_scrim:
+        options.update(theme=theme, subtitle_scrim=subtitle_scrim)
+    html_path.write_text(generate_html(source, seconds, brief, **options), encoding="utf-8")
     try:
         render_html(html_path, target, seconds, layout_qa=True)
     except LayoutError as error:
         print(f"版式检查未通过，将按反馈重新生成一次：{error}", file=sys.stderr)
-        html_path.write_text(generate_html(source, seconds, brief, str(error)), encoding="utf-8")
+        html_path.write_text(generate_html(source, seconds, brief, str(error), **options), encoding="utf-8")
         render_html(html_path, target, seconds, layout_qa=True)
 
 
@@ -113,6 +113,7 @@ def main():
     parser.add_argument("excerpt", type=Path, help="单个镜头的口播原文（UTF-8）")
     parser.add_argument("output", type=Path, help="新的输出目录")
     parser.add_argument("--seconds", type=int, choices=range(2, 31), default=6)
+    parser.add_argument("--model")
     args = parser.parse_args()
     source = args.excerpt.read_text(encoding="utf-8-sig").strip()
     if not source:
@@ -122,7 +123,7 @@ def main():
         parser.error("输出目录已存在")
     with tempfile.TemporaryDirectory() as work:
         shot = Path(work) / "index.html"
-        generate_and_render(source, args.seconds, None, shot, output)
+        generate_and_render(source, args.seconds, None, shot, output, model=args.model)
 
 
 if __name__ == "__main__":

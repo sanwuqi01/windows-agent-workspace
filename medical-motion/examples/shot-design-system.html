@@ -5,62 +5,149 @@
 <title>就诊前问清楚</title>
 <script src="assets/gsap.min.js"></script>
 <style>
-@font-face { font-family: "Microsoft YaHei"; src: local("Microsoft YaHei") }
+@font-face { font-family: "思源宋体"; src: url("assets/fonts/SourceHanSerifSC-Regular.otf"); font-weight: 400 }
+@font-face { font-family: "Source Han Serif SC"; src: url("assets/fonts/SourceHanSerifSC-Regular.otf"); font-weight: 400 }
+@font-face { font-family: "思源宋体"; src: url("assets/fonts/SourceHanSerifSC-Bold.otf"); font-weight: 700 }
+@font-face { font-family: "Source Han Serif SC"; src: url("assets/fonts/SourceHanSerifSC-Bold.otf"); font-weight: 700 }
 * { box-sizing: border-box; margin: 0; padding: 0 }
 #stage {
   position: relative; width: 1080px; height: 1920px; overflow: hidden;
-  background: radial-gradient(140% 78% at 50% 0%, #123c42 0%, #0a2328 44%, #061418 100%);
-  font-family: "Microsoft YaHei", sans-serif; color: #eef7f5;
+  background: radial-gradient(125% 75% at 50% -10%, #142230 0%, #0b1017 48%, #07090d 100%);
+  font-family: "思源宋体", "Source Han Serif SC", serif;
+  color: #f4f7fa;
 }
-#stage::after {
-  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 9;
-  background: radial-gradient(70% 44% at 50% 96%, rgba(88,224,196,0.14), rgba(0,0,0,0) 70%);
+.bg-grid {
+  position: absolute; inset: 0; pointer-events: none; z-index: 1;
+  background-image:
+    linear-gradient(to right, rgba(255,255,255,0.032) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255,255,255,0.032) 1px, transparent 1px);
+  background-size: 72px 72px;
+  mask-image: radial-gradient(76% 62% at 50% 36%, #000 20%, transparent 92%);
+  -webkit-mask-image: radial-gradient(76% 62% at 50% 36%, #000 20%, transparent 92%);
 }
-.eye { position: absolute; left: 96px; top: 196px; width: 96px; height: 8px; border-radius: 4px; background: #58e0c4 }
-.hl { position: absolute; left: 96px; top: 250px; font-size: 104px; font-weight: 700; letter-spacing: 6px; color: #ffffff }
-.item { position: absolute; left: 96px; width: 888px; display: flex; align-items: center }
-.item.i1 { top: 560px } .item.i2 { top: 770px } .item.i3 { top: 980px }
-.item .box { width: 56px; height: 56px; border: 3px solid rgba(150,206,196,0.5); border-radius: 15px; margin-right: 42px; flex: 0 0 auto; position: relative }
-.item .box svg { position: absolute; left: 6px; top: 9px; width: 40px; height: 32px }
-.item .box path { fill: none; stroke: #58e0c4; stroke-width: 5.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1 }
-.item .tx { font-size: 76px; letter-spacing: 8px; color: #f3fbf9; line-height: 1 }
-.rule { position: absolute; left: 96px; width: 888px; height: 1px; transform-origin: left center;
-  background: linear-gradient(90deg, rgba(126,196,186,0.55), rgba(126,196,186,0.06)) }
-.rule.u1 { top: 512px } .rule.u2 { top: 722px } .rule.u3 { top: 932px }
-.hair { position: absolute; left: 96px; top: 1130px; width: 888px; height: 1px;
-  background: linear-gradient(90deg, rgba(126,196,186,0), rgba(126,196,186,0.42), rgba(126,196,186,0)) }
-.foot { position: absolute; left: 96px; top: 1212px; font-size: 76px; font-weight: 700; letter-spacing: 4px; color: #58e0c4 }
+.bg-glow {
+  position: absolute; left: 160px; top: -120px; width: 760px; height: 760px;
+  border-radius: 50%; pointer-events: none; z-index: 1;
+  background: radial-gradient(circle, rgba(56,189,248,0.14) 0%, rgba(45,212,191,0.06) 44%, transparent 72%);
+}
+.bg-vignette {
+  position: absolute; inset: 0; pointer-events: none; z-index: 2;
+  background: radial-gradient(85% 70% at 50% 42%, transparent 56%, rgba(3,5,8,0.62) 100%);
+}
+.kicker {
+  position: absolute; left: 96px; top: 196px; width: 888px; z-index: 4;
+  display: flex; align-items: center; justify-content: space-between;
+}
+.kicker-left { display: flex; align-items: center; gap: 18px }
+.kicker-dot {
+  width: 14px; height: 14px; border-radius: 50%; background: #2dd4bf;
+  box-shadow: 0 0 0 6px rgba(45,212,191,0.16);
+}
+.kicker-label { font-size: 46px; font-weight: 400; letter-spacing: 2px; color: #94a8b8; line-height: 1 }
+.kicker-index { font-size: 46px; font-weight: 700; letter-spacing: 2px; color: #526778; line-height: 1 }
+.top-rule {
+  position: absolute; left: 96px; top: 266px; width: 888px; height: 1px; z-index: 3;
+  transform-origin: left center;
+  background: linear-gradient(90deg, rgba(45,212,191,0.65), rgba(255,255,255,0.10) 58%, transparent);
+}
+.title-mask {
+  position: absolute; left: 96px; top: 304px; width: 888px; overflow: hidden; z-index: 4;
+}
+.title {
+  font-size: 104px; font-weight: 700; letter-spacing: 3px; line-height: 1.18;
+  color: #f8fafc;
+}
+.card {
+  position: absolute; left: 96px; width: 888px; height: 174px; z-index: 4;
+  border-radius: 28px; padding: 0 44px;
+  display: flex; align-items: center; justify-content: space-between;
+  background: linear-gradient(180deg, rgba(255,255,255,0.068) 0%, rgba(255,255,255,0.022) 100%);
+  border: 1px solid rgba(255,255,255,0.10);
+  box-shadow: 0 24px 56px rgba(0,0,0,0.42), inset 0 1px 0 rgba(255,255,255,0.14);
+}
+.card.c1 { top: 504px } .card.c2 { top: 706px } .card.c3 { top: 908px }
+.card-main { display: flex; align-items: center; gap: 36px }
+.check {
+  width: 60px; height: 60px; border-radius: 18px; flex: 0 0 auto; position: relative;
+  border: 2px solid rgba(148,168,184,0.38);
+  background: rgba(15,23,34,0.65);
+}
+.check svg { position: absolute; left: 11px; top: 13px; width: 36px; height: 30px }
+.check path {
+  fill: none; stroke: #2dd4bf; stroke-width: 5.2;
+  stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1;
+}
+.card-tx { font-size: 76px; font-weight: 700; letter-spacing: 3px; color: #f8fafc; line-height: 1 }
+.card-num { font-size: 46px; font-weight: 400; letter-spacing: 1px; color: #5c7285; line-height: 1 }
+.foot-rule {
+  position: absolute; left: 96px; top: 1138px; width: 888px; height: 1px; z-index: 3;
+  transform-origin: left center;
+  background: linear-gradient(90deg, transparent, rgba(45,212,191,0.48), transparent);
+}
+.foot-card {
+  position: absolute; left: 96px; top: 1188px; width: 888px; height: 174px; z-index: 4;
+  border-radius: 28px; padding: 0 48px;
+  display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(135deg, rgba(45,212,191,0.16) 0%, rgba(56,189,248,0.10) 100%);
+  border: 1px solid rgba(45,212,191,0.42);
+  box-shadow: 0 24px 56px rgba(0,0,0,0.36), inset 0 1px 0 rgba(255,255,255,0.18);
+}
+.foot-tx { font-size: 76px; font-weight: 700; letter-spacing: 3px; color: #5eead4; line-height: 1 }
 </style>
 </head>
 <body>
 <div id="stage" data-composition-id="askBefore" data-start="0" data-duration="7" data-width="1080" data-height="1920" data-fps="30">
-  <div class="eye" id="eye"></div>
-  <div class="hl" id="hl">就诊前</div>
+  <div class="bg-grid" data-background></div>
+  <div class="bg-glow" id="glow" data-background></div>
+  <div class="bg-vignette" data-background></div>
 
-  <div class="rule u1" data-rule></div>
-  <div data-item class="item i1" id="i1"><div class="box"><svg viewBox="0 0 40 32"><path pathLength="1" d="M3 16l11 12L37 3"/></svg></div><span class="tx">项目名称</span></div>
-  <div class="rule u2" data-rule></div>
-  <div data-item class="item i2" id="i2"><div class="box"><svg viewBox="0 0 40 32"><path pathLength="1" d="M3 16l11 12L37 3"/></svg></div><span class="tx">报销条件</span></div>
-  <div class="rule u3" data-rule></div>
-  <div data-item class="item i3" id="i3"><div class="box"><svg viewBox="0 0 40 32"><path pathLength="1" d="M3 16l11 12L37 3"/></svg></div><span class="tx">结算方式</span></div>
+  <div class="kicker" id="kicker" data-item>
+    <div class="kicker-left"><div class="kicker-dot"></div><span class="kicker-label">就诊要点</span></div>
+    <span class="kicker-index">01</span>
+  </div>
+  <div class="top-rule" id="topRule"></div>
+  <div class="title-mask"><div class="title" id="hl" data-item>就诊前</div></div>
 
-  <div class="hair" id="hair"></div>
-  <div class="foot" id="foot">问清楚再安排好</div>
+  <div data-item class="card c1" id="c1">
+    <div class="card-main">
+      <div class="check"><svg viewBox="0 0 40 32"><path pathLength="1" d="M3 16l11 12L37 3"/></svg></div>
+      <span class="card-tx">项目名称</span>
+    </div>
+    <span class="card-num">01</span>
+  </div>
+  <div data-item class="card c2" id="c2">
+    <div class="card-main">
+      <div class="check"><svg viewBox="0 0 40 32"><path pathLength="1" d="M3 16l11 12L37 3"/></svg></div>
+      <span class="card-tx">报销条件</span>
+    </div>
+    <span class="card-num">02</span>
+  </div>
+  <div data-item class="card c3" id="c3">
+    <div class="card-main">
+      <div class="check"><svg viewBox="0 0 40 32"><path pathLength="1" d="M3 16l11 12L37 3"/></svg></div>
+      <span class="card-tx">结算方式</span>
+    </div>
+    <span class="card-num">03</span>
+  </div>
+
+  <div class="foot-rule" id="footRule"></div>
+  <div data-item class="foot-card" id="foot"><span class="foot-tx">问清楚再安排好</span></div>
 </div>
 <script>
-const tl = gsap.timeline({ paused: true, defaults: { ease: "power3.out" } });
+const tl = gsap.timeline({ paused: true, defaults: { ease: "expo.out" } });
 window.__timelines = { askBefore: tl };
-tl.from("#eye", { scaleX: 0, transformOrigin: "left center", duration: 0.45 }, 0)
-  .from("#hl", { opacity: 0, y: 44, duration: 0.6 }, 0.12)
-  .from("[data-rule]", { scaleX: 0, duration: 0.55, stagger: 0.86 }, 0.9);
-["#i1", "#i2", "#i3"].forEach(function (sel, i) {
-  const t = 1.05 + i * 0.86;
-  tl.from(sel, { opacity: 0, x: -44, duration: 0.5 }, t);
-  tl.fromTo(sel + " path", { strokeDashoffset: 1 }, { strokeDashoffset: 0, duration: 0.36, ease: "power2.inOut" }, t + 0.24);
-  tl.to(sel + " .box", { borderColor: "#58e0c4", duration: 0.3 }, t + 0.24);
+tl.to("#glow", { x: 26, y: 18, scale: 1.06, duration: 7, ease: "none" }, 0)
+  .from("#kicker", { opacity: 0, y: 18, duration: 0.5 }, 0)
+  .from("#topRule", { scaleX: 0, duration: 0.65 }, 0.08)
+  .from("#hl", { yPercent: 112, opacity: 0, duration: 0.72 }, 0.14);
+["#c1", "#c2", "#c3"].forEach(function (sel, i) {
+  const t = 0.95 + i * 0.82;
+  tl.from(sel, { opacity: 0, y: 36, scale: 0.965, duration: 0.65 }, t);
+  tl.fromTo(sel + " path", { strokeDashoffset: 1 }, { strokeDashoffset: 0, duration: 0.38, ease: "power2.inOut" }, t + 0.22);
+  tl.to(sel + " .check", { borderColor: "#2dd4bf", backgroundColor: "rgba(45,212,191,0.12)", duration: 0.32 }, t + 0.22);
 });
-tl.from("#hair", { scaleX: 0, transformOrigin: "left center", duration: 0.5 }, 3.95)
-  .from("#foot", { opacity: 0, y: 30, duration: 0.6 }, 4.2)
+tl.from("#footRule", { scaleX: 0, duration: 0.55 }, 3.85)
+  .from("#foot", { opacity: 0, y: 32, scale: 0.97, duration: 0.68 }, 4.05)
   .to({}, { duration: 0.01 }, 6.99);
 </script>
 </body>

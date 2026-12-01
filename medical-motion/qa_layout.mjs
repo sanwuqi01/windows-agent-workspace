@@ -74,7 +74,7 @@ export async function checkLayout({ appRoot, project, output, expected }) {
     await page.setViewport({ width: expected.width, height: expected.height, deviceScaleFactor: 1 });
     await page.goto(pathToFileURL(path.join(project, 'index.html')).href, { waitUntil: 'load' });
     await page.evaluate(async () => { if (document.fonts?.ready) await document.fonts.ready; });
-    const times = [Math.max(0, expected.duration * 0.6), Math.max(0, expected.duration - 0.5)];
+    const times = [Math.max(0, expected.duration * 0.35), Math.max(0, expected.duration * 0.65), Math.max(0, expected.duration - 0.4)];
     for (let i = 0; i < times.length; i++) {
       const time = times[i];
       const result = await page.evaluate(async t => {
@@ -91,7 +91,7 @@ export async function checkLayout({ appRoot, project, output, expected }) {
       else failures.push(...await page.evaluate(measure, time));
       await page.screenshot({ path: path.join(evidence, `frame-${i+1}.png`) });
     }
-    const report = { passed: failures.length === 0, times, failures, screenshots: ['frame-1.png','frame-2.png'] };
+    const report = { passed: failures.length === 0, times, failures, screenshots: times.map((_, i) => `frame-${i+1}.png`) };
     await writeFile(path.join(evidence, 'report.json'), JSON.stringify(report, null, 2) + '\n');
   } finally { await browser.close(); }
   if (failures.length) {

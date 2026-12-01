@@ -11,7 +11,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 DEMO_DIR = ROOT / "examples" / "demo16s"
-FONT_PATH = "C:/Windows/Fonts/msyh.ttc"
+FONT_PATH = next((font for font in (
+    "C:/Windows/Fonts/msyh.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+) if Path(font).is_file()), "C:/Windows/Fonts/msyh.ttc")
 
 DEFAULT_TITLES = ["早餐怎么吃", "蛋白质先吃", "主食粗细搭", "两个常见误区", "三句话记住"]
 DEFAULT_ANCHORS = [
