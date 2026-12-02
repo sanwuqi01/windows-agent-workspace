@@ -37,16 +37,18 @@ def title_problems(title: str, *, max_chars: int = MAX_TITLE_CHARS) -> list[str]
     problems: list[str] = []
     if not isinstance(title, str):
         return ["标题必须是字符串"]
+    if re.search(r"[\n\r\t]", title):
+        problems.append("标题含换行或制表符")
     text = title.strip()
     if not text:
-        return ["标题为空"]
+        return problems + ["标题为空"]
     if len(text) > max_chars:
         problems.append(f"标题「{text}」{len(text)} 字，超过 {max_chars} 字上限")
     for pattern in PLACEHOLDER_PATTERNS:
         if pattern.match(text):
             problems.append(f"标题「{text}」像占位/模板标题，请按内容重新提炼")
             break
-    if re.search(r"[。！？!?，,、；;：:\n\t]", text):
+    if re.search(r"[。！？!?，,、；;：:]", text):
         problems.append(f"标题「{text}」含句读标点，五段梗概应为短句")
     return problems
 

@@ -41,7 +41,10 @@ def cmd_check(args: argparse.Namespace) -> int:
 
     print(f"chapters：{plan.path}")
     print(f"  五段：{' / '.join(c.title for c in plan.chapters)}")
-    print(f"  标题字数：{[len(c.title) for c in plan.chapters]}（上限 {outline.MAX_TITLE_CHARS}）")
+    print(
+        f"  标题字数：{[len(c.title) for c in plan.chapters]}"
+        f"（上限 {outline.MAX_TITLE_CHARS}）"
+    )
     if plan.has_times:
         print("  时码：")
         _print_plan_times(plan)
@@ -62,8 +65,10 @@ def cmd_check(args: argparse.Namespace) -> int:
         font = load_font(style.font_path, style.font_size)
         missing = []
         for chapter in plan.chapters:
-            missing.extend(missing_glyphs(font, chapter.title, style.font_size))
-            lines = layout_title(style, font, chapter.title, chapter.index)
+            missing.extend(
+                missing_glyphs(font, chapter.title, style.font_size)
+            )
+            lines = layout_title(style, font, chapter.title, chapter.index, chapter.lines)
             print(f"  排版：第{chapter.index}段「{chapter.title}」{len(lines)} 行 {lines}"
                   if len(lines) > 1 else
                   f"  排版：第{chapter.index}段「{chapter.title}」1 行")

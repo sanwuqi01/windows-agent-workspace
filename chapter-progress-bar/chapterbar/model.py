@@ -34,6 +34,7 @@ class Chapter:
     resolved: dict[str, Any] | None = None
     confirmed: bool = False
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    lines: list[str] | None = None
 
     @property
     def duration(self) -> float | None:
@@ -126,10 +127,14 @@ def load_plan(path: str | Path) -> Plan:
                 start_sentence=str(anchor_raw.get("start_sentence") or "").strip(),
                 end_sentence=str(anchor_raw.get("end_sentence") or "").strip(),
             )
+        title = item.get("title", "")
+        if not isinstance(title, str):
+            raise ConfigError(f"第 {index} 段标题必须是字符串")
         chapters.append(
             Chapter(
                 index=index,
-                title=str(item.get("title") or "").strip(),
+                title=title,
+                lines=item.get("lines"),
                 anchor=anchor,
                 start=_as_float(item.get("start"), f"chapters.chapters[{pos}].start"),
                 end=_as_float(item.get("end"), f"chapters.chapters[{pos}].end"),
@@ -172,8 +177,20 @@ def validate_plan(plan: Plan, *, require_times: bool) -> Plan:
         problems.append(f"index 必须按 1..{len(chapters)} 顺序排列，当前 {[c.index for c in chapters]}")
 
     for chapter in chapters:
-        for msg in outline.title_problems(chapter.title):
+        title_issues = outline.title_problems(chapter.title)
+        for msg in title_issues:
             problems.append(f"第 {chapter.index} 段：{msg}")
+        if chapter.lines is not None or "lines" in chapter.raw:
+            lines = chapter.lines
+            if not isinstance(lines, list) or not 1 <= len(lines) <= 2:
+                problems.append(f"第 {chapter.index} 段 lines 必须是 1–2 行字符串数组")
+            elif any(
+                not isinstance(line, str) or not line.strip() or any(c in line for c in "\n\r\t")
+                for line in lines
+            ):
+                problems.append(f"第 {chapter.index} 段 lines 每行必须是非空字符串，且不能含换行或制表符")
+            elif "".join(lines) != chapter.title:
+                problems.append(f"第 {chapter.index} 段 lines 拼接后必须与 title 完全一致")
         if chapter.anchor is None and not chapter.confirmed:
             problems.append(
                 f"第 {chapter.index} 段缺少 anchor.start_sentence / end_sentence"
@@ -204,6 +221,9 @@ def validate_plan(plan: Plan, *, require_times: bool) -> Plan:
 
     if problems:
         raise ConfigError("chapters.json 校验失败：\n- " + "\n- ".join(problems))
+    for chapter in chapters:
+        if chapter.lines is None and "lines" not in chapter.raw:
+            chapter.title = chapter.title.strip()
     return plan
 
 

@@ -166,6 +166,33 @@ class RenderTest(unittest.TestCase):
         self.assertEqual([len(line) for line in lines], [4, 3])
         self.assertEqual("".join(lines), "男性不育更专业")
 
+    def test_wrap_text_avoids_splitting_medical_and_common_compounds(self) -> None:
+        font = load_font(FONT_PATH, 30)
+        self.assertEqual(wrap_text(font, "生育力保护加码", 196), ["生育力", "保护加码"])
+        self.assertEqual(wrap_text(font, "无精子症怎么办", 196), ["无精子症", "怎么办"])
+        self.assertEqual(wrap_text(font, "早餐到底怎么搭配", 196), ["早餐到底", "怎么搭配"])
+        self.assertEqual(wrap_text(font, "疗程3年多久", 120), ["疗程3年", "多久"])
+        self.assertEqual(wrap_text(font, "谈无精子症", 120), ["谈", "无精子症"])
+        self.assertEqual(wrap_text(font, "男性不育更专业", 120), ["男性不育", "更专业"])
+        self.assertEqual(wrap_text(font, "女孩子宫的大小", 120), ["女孩子宫", "的大小"])
+
+    def test_fullwidth_padded_title_stays_on_one_line(self) -> None:
+        payload = chapters_payload()
+        payload["chapters"][0]["title"] = "\u3000早餐怎么吃\u3000"
+        renderer = self._renderer(payload=payload)
+        self.assertEqual(renderer.style.cell_width - 2 * renderer.style.text_padding, 196)
+        self.assertEqual(renderer.plan.chapters[0].title, "早餐怎么吃")
+        self.assertEqual(renderer._layers[0].lines, ["早餐怎么吃"])
+
+    def test_explicit_lines_and_literal_slash(self) -> None:
+        font = load_font(FONT_PATH, 30)
+        payload = chapters_payload()
+        payload["chapters"][0]["title"] = "男/女备孕"
+        payload["chapters"][0]["lines"] = ["男/女", "备孕"]
+        renderer = self._renderer(payload=payload)
+        self.assertEqual(renderer._layers[0].lines, ["男/女", "备孕"])
+        self.assertEqual(wrap_text(font, "DNA/RNA", 300), ["DNA/RNA"])
+
     def test_frames_generator_is_lazy(self) -> None:
         renderer = self._renderer()
         generator = renderer.frames()

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from typing import Iterator
 
@@ -19,6 +20,32 @@ from .model import Plan
 from .style import Style
 
 MAX_LINES = 2  # 标题最多两行（任务单：标题常显可两行）
+
+_TITLE_TOKEN_RE = re.compile(
+    r"[A-Za-z0-9]+(?:[._+&~～\-][A-Za-z0-9]+)*"
+    r"\s*(?:%|％|天|周|岁|个月|次|倍|步|代|个|年|厘米|毫米|毫升)?"
+    r"|第[一二三四五六七八九十\d]+[步条项点次天周月年代件个]"
+)
+_BOUND_CLITICS = frozenset("的了着吗呢吧呀啦")
+_OVERLAP_GUARD_WORDS: tuple[str, ...] = (
+    "中医", "西医", "医保", "社保", "体检", "产检", "孕检", "考试", "测试", "电子", "月子",
+)
+TITLE_ATOMIC_WORDS: tuple[str, ...] = (
+    # 医疗 / 生殖 / 科普高频复合词（避免两行折行把词腰斩成「生育力保 / 护加码」）
+    "无精子症", "试管婴儿", "人工授精", "辅助生殖", "子宫内膜", "多囊卵巢",
+    "生育力", "无精症", "少精症", "弱精症", "畸形率", "输卵管", "宫外孕", "盆底肌",
+    "内分泌", "雌激素", "孕激素", "促排卵", "染色体", "适应症", "禁忌症", "蛋白质",
+    "保护", "加码", "少精", "弱精", "精液", "精子", "男性", "女性", "不育", "不孕", "专业",
+    "试管", "辅助", "生殖", "卵巢", "卵泡", "早衰", "子宫", "内膜", "宫颈",
+    "促排", "取卵", "移植", "囊胚", "胚胎", "着床", "保胎", "多囊", "肌瘤", "囊肿",
+    "炎症", "白带", "排卵", "备孕", "怀孕", "孕酮", "月经", "痛经", "绝经", "同房", "禁欲",
+    "医保", "报销", "结算", "门诊", "住院", "检查", "复查", "手术", "微创", "治疗", "调理",
+    "超声", "造影", "医生", "主任", "医院",
+    # 通用短标题高频双音节词
+    "早餐", "午餐", "晚餐", "主食", "粗细", "搭配", "白粥", "咸菜", "空腹", "咖啡", "水果", "正餐",
+    "误区", "到底", "怎么", "什么", "为什么", "怎么办", "怎么样",
+    "记住", "注意", "警惕", "关键", "核心", "真相", "信号", "习惯", "方法", "步骤", "原则", "指南", "建议",
+)
 
 
 class TextOverflowError(ConfigError):
@@ -86,11 +113,48 @@ def _balanced_lines(text: str, count: int) -> list[str]:
     return lines
 
 
-def wrap_text(font: ImageFont.FreeTypeFont, text: str, max_width: float) -> list[str]:
-    """按像素宽度折行；中文按字断行（标题 ≤8 字，不做词法分析）。
+def _boundary_penalty(text: str, split_at: int) -> int:
+    """评估两行折行切点 `split_at` 是否劈开不可拆术语、英文/数字单元或把助词顶到行首。"""
+    penalty = 0
+    for match in _TITLE_TOKEN_RE.finditer(text):
+        if match.start() < split_at < match.end():
+            penalty += 100
+    guard_spans: list[tuple[int, int]] = []
+    for guard in _OVERLAP_GUARD_WORDS:
+        pos = 0
+        while True:
+            idx = text.find(guard, pos)
+            if idx < 0:
+                break
+            guard_spans.append((idx, idx + len(guard)))
+            pos = idx + 1
+    for word in TITLE_ATOMIC_WORDS:
+        pos = 0
+        while True:
+            idx = text.find(word, pos)
+            if idx < 0:
+                break
+            end = idx + len(word)
+            if len(word) == 2 and any(
+                (gs < idx < ge and ge < end) or (idx < gs and gs < end < ge)
+                for gs, ge in guard_spans
+            ):
+                pos = idx + 1
+                continue
+            if idx < split_at < end:
+                penalty += 100
+            pos = idx + 1
+    if 0 < split_at < len(text) and text[split_at] in _BOUND_CLITICS:
+        penalty += 50
+    return penalty
 
-    放不下一行时先用贪心求最小行数，再在行数不变的前提下把字均分，
-    这样 7 字标题是 4+3 而不是 6+1（孤字）。
+
+def wrap_text(font: ImageFont.FreeTypeFont, text: str, max_width: float) -> list[str]:
+    """按像素宽度与词界优先折行。
+
+    放不下一行且需要排成两行时，在满足 `max_width` 的全部切点中，
+       优先选择不劈开复合词/术语/数字单元的语义切点（如「生育力 / 保护加码」优于「生育力保 / 护加码」），
+       同分时再避免单字孤行，按字数均衡与上重下轻排序。
     """
     if not text:
         return []
@@ -99,6 +163,24 @@ def wrap_text(font: ImageFont.FreeTypeFont, text: str, max_width: float) -> list
     greedy = _greedy_lines(font, text, max_width)
     if len(greedy) <= 1:
         return greedy
+    if len(greedy) == 2:
+        n = len(text)
+        valid = [
+            k
+            for k in range(1, n)
+            if font.getlength(text[:k]) <= max_width and font.getlength(text[k:]) <= max_width
+        ]
+        if valid:
+            best_k = min(
+                valid,
+                key=lambda k: (
+                    _boundary_penalty(text, k),
+                    1 if min(k, n - k) < 2 else 0,
+                    abs(2 * k - n),
+                    0 if k >= n - k else 1,
+                ),
+            )
+            return [text[:best_k], text[best_k:]]
     balanced = _balanced_lines(text, len(greedy))
     if all(font.getlength(line) <= max_width for line in balanced):
         return balanced
@@ -112,7 +194,8 @@ class _CellLayer:
 
 
 def layout_title(
-    style: Style, font: ImageFont.FreeTypeFont, title: str, index: int
+    style: Style, font: ImageFont.FreeTypeFont, title: str, index: int,
+    lines: list[str] | None = None,
 ) -> list[str]:
     """只做排版计算（不画图）：返回标题被折成的行。
 
@@ -125,7 +208,7 @@ def layout_title(
         raise TextOverflowError(
             f"第 {index} 段：格宽 {cell_w}px 减掉 text_padding 后没有可用宽度"
         )
-    lines = wrap_text(font, title, max_width)
+    lines = lines if lines is not None else wrap_text(font, title, max_width)
     if len(lines) > MAX_LINES:
         raise TextOverflowError(
             f"第 {index} 段标题「{title}」在 {style.font_size}px 字号 / {max_width}px 格宽下"
@@ -177,15 +260,15 @@ class BarRenderer:
         self._text_rgba = style.rgb("text") + (255,)
         self._stroke_rgba = style.rgb("stroke") + (255,)
         self._border_rgb = style.rgb("cell_border") if style.cell_border else None
-        self._layers = [self._build_layer(ch.title, ch.index) for ch in plan.chapters]
+        self._layers = [self._build_layer(ch.title, ch.index, ch.lines) for ch in plan.chapters]
         self._fill_mask = self._build_fill_mask()
 
     # ---- 预渲染 ---------------------------------------------------------
-    def _build_layer(self, title: str, index: int) -> _CellLayer:
+    def _build_layer(self, title: str, index: int, lines: list[str] | None) -> _CellLayer:
         style = self.style
         cell_w = style.cell_width
         bar_h = style.bar_height
-        lines = layout_title(style, self.font, title, index)
+        lines = layout_title(style, self.font, title, index, lines)
         ascent, descent = self.font.getmetrics()
         line_h = ascent + descent
         block_h = line_h * len(lines) + style.line_gap * (len(lines) - 1)

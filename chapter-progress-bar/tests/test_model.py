@@ -126,12 +126,40 @@ class ChapterValidationTest(unittest.TestCase):
             validate_plan(load_plan(path), require_times=False)
         self.assertIn("成对", str(ctx.exception))
 
+    def test_explicit_lines_must_match_title_exactly(self) -> None:
+        payload = chapters_payload()
+        payload["chapters"][0]["title"] = "DNA/RNA"
+        payload["chapters"][0]["lines"] = ["DNA/", "RNA"]
+        self.assertEqual(validate_plan(load_plan(write_json(self.tmp / "lines.json", payload)), require_times=True).chapters[0].lines, ["DNA/", "RNA"])
+        for lines in ([], ["DNA/RNA", "extra", "third"], ["DNA", "RNA"], ["DNA/", ""], ["DNA/", "R\nNA"], "DNA/RNA"):
+            payload["chapters"][0]["lines"] = lines
+            with self.subTest(lines=lines), self.assertRaises(ConfigError):
+                validate_plan(load_plan(write_json(self.tmp / "bad-lines.json", payload)), require_times=True)
+
+    def test_raw_title_control_char_rejected(self) -> None:
+        payload = chapters_payload()
+        for title in ("早餐怎么吃\n", "早餐怎么吃\r", "早餐怎么吃\t"):
+            payload["chapters"][0]["title"] = title
+            with self.subTest(title=title), self.assertRaisesRegex(ConfigError, "换行或制表符"):
+                validate_plan(load_plan(write_json(self.tmp / "bad-title.json", payload)), require_times=True)
+
+    def test_ordinary_title_trims_fullwidth_and_ascii_spaces_after_validation(self) -> None:
+        payload = chapters_payload()
+        payload["chapters"][0]["title"] = "\u3000 早餐怎么吃 \u3000"
+        plan = load_plan(write_json(self.tmp / "spaces.json", payload))
+        self.assertEqual(plan.chapters[0].title, "\u3000 早餐怎么吃 \u3000")
+        validate_plan(plan, require_times=True)
+        self.assertEqual(plan.chapters[0].title, "早餐怎么吃")
+
 
 class OutlineTest(unittest.TestCase):
     def test_title_problems(self) -> None:
         self.assertEqual(title_problems("早餐怎么吃"), [])
+        self.assertEqual(title_problems("DNA/RNA"), [])
+        self.assertEqual(title_problems("男/女备孕"), [])
         self.assertTrue(title_problems(""))
         self.assertTrue(title_problems("九个字呢这已经是九个字"))
+        self.assertTrue(title_problems("精索静脉/怎么科学治"))
         self.assertTrue(title_problems("第一段"))
         self.assertTrue(title_problems("标题1"))
         self.assertTrue(title_problems("TBD"))
