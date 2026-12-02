@@ -19,6 +19,12 @@ python scripts\draft_compose.py overlay --draft F:\草稿\初剪\draft_content.j
 python scripts\draft_compose.py ledger --batch-dir F:\工作副本\第七批 --subject 就诊准备 --episode 01 --dst 01_打标.mp4 --set files.draft=F:\草稿\终稿\draft_content.json --add-shot F:\分镜\镜01.mp4
 ```
 
+`verify-draft` 按实际时间校验视频接龙，轨道数组可以乱序。主时间线从 0 开始，轨内片段和相邻接龙轨之间都不能有空隙或重叠。视频片段的 `target_timerange.start`、`target_timerange.duration` 和顶层 `duration` 均须为 JSON 整数，单位为微秒。起点须非负，片段时长须为正，顶层时长须等于主时间线终点。
+
+`overlay` 会在生成的视频轨上写入 `"draft_compose_source": "overlay"`，使用 `--track-name` 自定义轨名时也会写入。带此标记的轨道，以及 `name` 或 `id` 为 `空镜` 或 `overlay`（忽略大小写）的既有轨道，都按空镜校验。每个空镜片段都须被主时间线的实际片段完整覆盖，越界会报错。
+
+其他视频轨只有在全部片段静音，且每段都被层级严格更低的视频轨完整覆盖时，才按叠加轨处理。比较层级时取高层轨的最小值和低层轨的最大值，缺省的 `render_index` 为 0。叠加轨和字幕轨不计入总时长。视频和音频轨均校验素材路径及绑定。
+
 `verify-draft --base-dir` 可指定相对素材路径的基准。退出剪映后执行回填，输出目录须全新。`clips.json` 示例为 `[{"path":"镜01.mp4","start_sec":3.5,"duration_sec":5.0,"label":"镜01"}]`，相对路径以清单所在目录为准。实际播放验收后，将 `--reviewer 姓名` 加到登记命令，脚本核验最终草稿并登记对应文件的 SHA-256。
 
 ## 受控部署
