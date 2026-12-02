@@ -59,6 +59,147 @@ class DraftComposeTests(unittest.TestCase):
         self.write_draft()
         self.assertIn("未绑定", str(verify_draft(self.draft_path)["problems"]))
 
+    def make_relay_draft(self):
+        tracks = []
+        for i in range(5):
+            start = i * 2_000_000
+            segments = [{"material_id": "video1", "target_timerange": {
+                "start": start + offset, "duration": 1_000_000}} for offset in (0, 1_000_000)]
+            tracks.append({"type": "video", "segments": segments})
+            tracks.append({"type": "text", "segments": [
+                {"target_timerange": {"start": start, "duration": 2_000_000}}]})
+        self.draft.update(duration=10_000_000, tracks=tracks)
+        return tracks
+
+    def test_verify_five_video_and_five_subtitle_tracks(self):
+        tracks = self.make_relay_draft()
+        tracks.reverse()  # Track order is independent of timeline order.
+        self.write_draft()
+        result = verify_draft(self.draft_path)
+        self.assertEqual(result["problems"], [])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["duration_us"], 10_000_000)
+
+    def test_verify_relay_errors(self):
+        for location, delta, expected in (
+            ("boundary", 1, "视频轨间空隙：2000000–2000001"),
+            ("boundary", -1, "视频轨间重叠：1999999 < 2000000"),
+            ("internal", 1, "第 2 条视频轨空隙：3000000–3000001"),
+            ("internal", -1, "第 2 条视频轨重叠：2999999 < 3000000"),
+            ("duration", 1, "总时长不符：声明 10000001，接龙视频轨 10000000"),
+        ):
+            with self.subTest(location=location, delta=delta):
+                tracks = self.make_relay_draft()
+                if location == "duration":
+                    self.draft["duration"] += delta
+                else:
+                    index = 0 if location == "boundary" else 1
+                    timerange = tracks[2]["segments"][index]["target_timerange"]
+                    timerange["start"] += delta
+                    timerange["duration"] -= delta
+                self.write_draft()
+                result = verify_draft(self.draft_path)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["problems"], [expected])
+                self.assertEqual(result["duration_us"], 10_000_000)
+
+    def test_muted_high_layer_relay_in_either_order(self):
+        first, second = self.draft["tracks"][0]["segments"]
+        first.update(volume=0, render_index=3)
+        tracks = [{"type": "video", "segments": [seg]} for seg in (first, second)]
+        for order in (tracks, tracks[::-1]):
+            with self.subTest(first=order[0]):
+                self.draft["tracks"] = order
+                self.write_draft()
+                result = verify_draft(self.draft_path)
+                self.assertEqual(result["problems"], [])
+                self.assertEqual(result["duration_us"], 2_000_000)
+
+    def make_muted_voice_track(self, start):
+        material_id = "a" * 32
+        self.draft["materials"]["videos"].append({"id": material_id, "path": "voice.mp4"})
+        return {"id": "b" * 32, "type": "video", "name": "口播", "segments": [{
+            "id": "c" * 32, "material_id": material_id, "name": "口播片段",
+            "volume": 0.0, "visible": True, "speed": 1.0, "render_index": 1,
+            "source_timerange": {"start": 0, "duration": 1_000_000},
+            "target_timerange": {"start": start, "duration": 1_000_000}}]}
+
+    def test_muted_uuid_voice_track_is_main_timeline(self):
+        self.draft.update(duration=1_000_000, tracks=[self.make_muted_voice_track(0)])
+        self.write_draft()
+        result = verify_draft(self.draft_path)
+        self.assertTrue(result["ok"], result["problems"])
+        self.assertEqual(result["duration_us"], 1_000_000)
+
+    def test_muted_uuid_voice_track_completes_relay_in_either_order(self):
+        first = self.draft["tracks"][0]
+        first["segments"].pop()
+        second = self.make_muted_voice_track(1_000_000)
+        for tracks in ([first, second], [second, first]):
+            with self.subTest(muted_first=tracks[0] is second):
+                self.draft["tracks"] = tracks
+                self.write_draft()
+                result = verify_draft(self.draft_path)
+                self.assertTrue(result["ok"], result["problems"])
+                self.assertEqual(result["duration_us"], 2_000_000)
+
+    def test_generated_overlay_cannot_extend_timeline(self):
+        for name in ("空镜", "镜头 B"):
+            with self.subTest(name=name):
+                manifest = self.root / "clips.json"
+                manifest.write_text(json.dumps([{"path": "source/voice.mp4",
+                    "start_sec": 1, "duration_sec": 1}]), encoding="utf-8")
+                out = self.root / name
+                overlay(self.draft_path, manifest, out, name, skip_process_check=True)
+                path = out / "draft_content.json"
+                draft = assert_unencrypted_draft(path)
+                shot_track = draft["tracks"][-1]
+                self.assertEqual(shot_track["draft_compose_source"], "overlay")
+                if name == "空镜":
+                    del shot_track["draft_compose_source"]  # Legacy default track.
+                shot_track["segments"][0]["target_timerange"]["start"] = 2_000_000
+                draft["duration"] = 3_000_000
+                for order in (draft["tracks"], draft["tracks"][::-1]):
+                    draft["tracks"] = order
+                    path.write_text(json.dumps(draft), encoding="utf-8")
+                    result = verify_draft(path)
+                    self.assertFalse(result["ok"])
+                    self.assertIn("超出主时间线", str(result["problems"]))
+                    self.assertEqual(result["duration_us"], 2_000_000)
+
+    def test_generated_overlay_over_negative_render_layer(self):
+        for seg in self.draft["tracks"][0]["segments"]:
+            seg["render_index"] = -2
+        self.write_draft()
+        manifest = self.root / "clips.json"
+        manifest.write_text(json.dumps([{"path": "source/voice.mp4",
+            "start_sec": .5, "duration_sec": 1}]), encoding="utf-8")
+        out = self.root / "negative"
+        result = overlay(self.draft_path, manifest, out, skip_process_check=True)
+        self.assertEqual(result["problems"], [])
+        tracks = assert_unencrypted_draft(out / "draft_content.json")["tracks"]
+        self.assertEqual(tracks[-1]["segments"][0]["render_index"], -1)
+        # Also exercise layer inference without producer identifiers.
+        self.draft["tracks"].insert(0, {"type": "video", "segments": [{
+            "material_id": "video1", "volume": 0, "render_index": -1,
+            "target_timerange": {"start": 500_000, "duration": 1_000_000}}]})
+        self.write_draft()
+        self.assertEqual(verify_draft(self.draft_path)["problems"], [])
+
+    def test_microseconds_require_json_integers(self):
+        timerange = self.draft["tracks"][0]["segments"][1]["target_timerange"]
+        for obj, field in ((timerange, "start"), (timerange, "duration"), (self.draft, "duration")):
+            original = obj[field]
+            for invalid in (original + .9, float(original), str(original), True, False, None):
+                with self.subTest(top_level=obj is self.draft, field=field, value=invalid):
+                    obj[field] = invalid
+                    self.write_draft()
+                    result = verify_draft(self.draft_path)
+                    self.assertFalse(result["ok"])
+                    self.assertIn(field, str(result["problems"]))
+                    self.assertIn("整数", str(result["problems"]))
+            obj[field] = original
+
     def test_overlay_independent_directory_and_unchanged_main(self):
         clip = self.root / "shot.mp4"
         clip.write_bytes(b"shot")

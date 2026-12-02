@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from dataclasses import dataclass
 
 
 def parse_draft(raw, path):
@@ -49,6 +50,108 @@ def _resolve_material(value: str, base: Path) -> Path:
     return Path(value) if Path(value).is_absolute() else base / value
 
 
+def _video_intervals(track, label, problems):
+    intervals = []
+    segments = track.get("segments")
+    if isinstance(segments, list):
+        for i, seg in enumerate(segments):
+            try:
+                tr = seg["target_timerange"]
+                start, duration = tr["start"], tr["duration"]
+                if type(start) is not int or type(duration) is not int:
+                    problems.append(f"{label}片段 {i} 的 start 和 duration 必须为整数微秒")
+                    continue
+                if start < 0 or duration <= 0:
+                    raise ValueError()
+                intervals.append((start, start + duration))
+            except (KeyError, TypeError, ValueError):
+                problems.append(f"{label}片段 {i} 时间范围无效")
+    return sorted(intervals)
+
+
+def _check_continuity(intervals, end, label, problems):
+    for start, stop in intervals:
+        if start < end:
+            problems.append(f"{label}重叠：{start} < {end}")
+        elif start > end:
+            problems.append(f"{label}空隙：{end}–{start}")
+        end = max(end, stop)
+    return end
+
+
+def _covers(coverage, intervals):
+    """Check containment in the union of the supplied half-open intervals."""
+    merged = []
+    for start, end in sorted(coverage):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    i = 0
+    for start, end in intervals:
+        while i < len(merged) and merged[i][1] <= start:
+            i += 1
+        if i == len(merged) or merged[i][0] > start or merged[i][1] < end:
+            return False
+    return True
+
+
+def _known_overlay(track):
+    return track.get("draft_compose_source") == "overlay" or any(
+        str(track.get(field, "")).casefold() in {"空镜", "overlay"} for field in ("name", "id"))
+
+
+@dataclass
+class _VideoTrack:
+    label: str
+    intervals: list
+    layers: list
+    muted: bool
+
+
+def _video_timeline(video_tracks, problems):
+    candidates = []
+    overlays = []
+    for i, track in enumerate(video_tracks):
+        label = "主轨" if len(video_tracks) == 1 else f"第 {i + 1} 条视频轨"
+        segments = track.get("segments")
+        if not isinstance(segments, list) or not segments:
+            problems.append("主视频轨至少需要一个片段" if i == 0 else f"{label}至少需要一个片段")
+            continue
+        intervals = _video_intervals(track, label, problems)
+        if not intervals:
+            continue
+        if _known_overlay(track):
+            overlays.append((label, intervals))
+            continue
+        if len(video_tracks) == 1:
+            return _check_continuity(intervals, 0, label, problems), label
+        layers = [seg.get("render_index", 0) for seg in segments if isinstance(seg, dict)]
+        if len(layers) != len(segments) or not all(type(x) in (int, float) for x in layers):
+            layers = []
+        muted = all(isinstance(seg, dict) and seg.get("volume") == 0 for seg in segments)
+        candidates.append(_VideoTrack(label, intervals, layers, muted))
+
+    spans = []
+    main_intervals = []
+    for track in candidates:
+        if track.muted and track.layers:
+            lower = (interval for other in candidates if other.layers and max(other.layers) < min(track.layers)
+                     for interval in other.intervals)
+            if _covers(lower, track.intervals):
+                continue
+        start = track.intervals[0][0]
+        end = _check_continuity(track.intervals, start, track.label, problems)
+        spans.append((start, end))
+        main_intervals.extend(track.intervals)
+
+    for label, intervals in overlays:
+        if not _covers(main_intervals, intervals):
+            problems.append(f"{label}叠加片段超出主时间线")
+    end = _check_continuity(sorted(spans), 0, "视频轨间", problems)
+    return end, "接龙视频轨" if len(spans) > 1 else "主轨"
+
+
 def verify_draft(path: str | Path, base_dir: str | Path | None = None) -> dict:
     path = Path(path)
     raw = path.read_bytes()
@@ -61,26 +164,9 @@ def verify_draft(path: str | Path, base_dir: str | Path | None = None) -> dict:
         problems.append("tracks 缺失")
     video_tracks = [t for t in tracks if isinstance(t, dict) and t.get("type") == "video"]
     main = video_tracks[0] if video_tracks else None
-    if not main or not isinstance(main.get("segments"), list) or not main["segments"]:
+    if not video_tracks:
         problems.append("主视频轨至少需要一个片段")
-    end = 0
-    if main and isinstance(main.get("segments"), list):
-        intervals = []
-        for i, seg in enumerate(main.get("segments", [])):
-            try:
-                tr = seg["target_timerange"]
-                start, duration = int(tr["start"]), int(tr["duration"])
-                if start < 0 or duration <= 0:
-                    raise ValueError()
-                intervals.append((start, start + duration))
-            except (KeyError, TypeError, ValueError):
-                problems.append(f"主轨片段 {i} 时间范围无效")
-        for start, stop in sorted(intervals):
-            if start < end:
-                problems.append(f"主轨重叠：{start} < {end}")
-            elif start > end:
-                problems.append(f"主轨空隙：{end}–{start}")
-            end = max(end, stop)
+    end, timeline_label = _video_timeline(video_tracks, problems)
     materials = draft.get("materials") or {}
     if main and not (isinstance(materials, dict) and isinstance(materials.get("videos"), list) and materials["videos"]):
         problems.append("materials.videos 缺少主轨素材")
@@ -108,12 +194,10 @@ def verify_draft(path: str | Path, base_dir: str | Path | None = None) -> dict:
                 if not mid or mid not in ids:
                     problems.append(f"{track['type']} 轨片段 {i} 未绑定 materials.{kind}")
     declared = draft.get("duration")
-    if declared is not None and end:
-        try:
-            if int(declared) != end:
-                problems.append(f"总时长不符：声明 {declared}，主轨 {end}")
-        except (TypeError, ValueError):
-            problems.append("总时长格式无效")
+    if type(declared) is not int:
+        problems.append("顶层 duration 必须为整数微秒")
+    elif declared != end:
+        problems.append(f"总时长不符：声明 {declared}，{timeline_label} {end}")
     return {"ok": not problems, "problems": problems, "duration_us": end,
             "sha256": hashlib.sha256(raw).hexdigest()}
 
@@ -173,7 +257,8 @@ def overlay(draft_path: str | Path, clips_path: str | Path, out: str | Path,
                          "source_timerange": {"start": 0, "duration": duration},
                          "render_index": layer,
                          "visible": True, "speed": 1.0, "volume": 0.0, "name": label})
-    tracks.append({"id": uuid.uuid4().hex, "type": "video", "name": track_name, "segments": segments})
+    tracks.append({"id": uuid.uuid4().hex, "type": "video", "name": track_name,
+                   "draft_compose_source": "overlay", "segments": segments})
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".draft-compose-", dir=out.parent) as staging:
         staged = Path(staging) / "draft"
@@ -271,14 +356,19 @@ def update_ledger(batch_dir: str | Path, subject: str, episode: str, dst: str,
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    verify = sub.add_parser("verify-draft")
+    verify = sub.add_parser("verify-draft", description=(
+        "视频主时间线从 0 连续接龙，按时间校验轨内和轨间空隙、重叠。"
+        "视频片段 start、duration 和顶层 duration 必须为整数微秒。"
+        "带 draft_compose_source=overlay 标记，或 name、id 任一为“空镜”或“overlay”（忽略大小写）的轨道，"
+        "按空镜校验，每段均须被主时间线完整覆盖。其他全静音高层轨仅在被低层视频完整覆盖时视为叠加。"
+        "字幕和叠加轨不计入总时长。校验视频、音频素材路径和绑定。"))
     verify.add_argument("draft")
-    verify.add_argument("--base-dir")
+    verify.add_argument("--base-dir", help="相对素材路径的基准目录，默认使用草稿文件所在目录")
     verify.add_argument("--json", action="store_true")
     ov = sub.add_parser("overlay")
     for flag in ("draft", "clips", "out"):
         ov.add_argument("--" + flag, required=True)
-    ov.add_argument("--track-name", default="空镜")
+    ov.add_argument("--track-name", default="空镜", help="空镜轨名称（默认：空镜）。自定义名称同样写入空镜来源标记。")
     ov.add_argument("--skip-process-check", action="store_true")
     led = sub.add_parser("ledger")
     for flag in ("batch-dir", "subject", "episode", "dst"):
