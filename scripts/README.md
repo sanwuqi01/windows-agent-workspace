@@ -21,7 +21,13 @@ python scripts\draft_compose.py ledger --batch-dir F:\工作副本\第七批 --s
 
 `verify-draft` 按实际时间校验视频接龙，轨道数组可以乱序。主时间线从 0 开始，轨内片段和相邻接龙轨之间都不能有空隙或重叠。视频片段的 `target_timerange.start`、`target_timerange.duration` 和顶层 `duration` 均须为 JSON 整数，单位为微秒。起点须非负，片段时长须为正，顶层时长须等于主时间线终点。
 
-`verify-draft` 只接受**未加密的生成侧母稿**。剪映打开并保存过草稿后，`draft_content.json` 会被加密（明文 JSON 变成加密串），此时报 `草稿不是未加密 JSON` 是按设计的行为，不代表草稿损坏；草稿箱侧只核明文 `draft_info.json` 的轨道数与总时长。需要完整明文复核时，先按登记报错给出的步骤重新生成明文新稿（单期 `pipeline.py finalize`、多期 `工具/合并草稿.py`）。口径与 `剪辑工作台\说明书\工序与闸口.md` 的「`verify-draft` 的验收对象」一节一致。
+按工作台操作规范，`verify-draft` 面向**未加密的生成侧母稿**执行；脚本本身校验传入文件的内容，不检查草稿来源，也不读取 `draft_info.json`。剪映打开并保存过草稿后，`draft_content.json` 会被加密（明文 JSON 变成加密串），此时 `verify-draft` 和 `ledger --reviewer` 报 `草稿不是未加密 JSON：<路径>`（退出码 1）是按设计的行为，不代表草稿损坏；草稿箱侧只按规范核对明文 `draft_info.json` 的轨道数与总时长。需要完整明文复核或重新登记时，按以下 4 步恢复：
+1. 将已被剪映加密接管的同名旧稿目录移到备份位置，腾出原目录；
+2. 打开对应剪映草稿箱索引 `root_meta_info.json`，在 `all_draft_store` 中核对 `draft_fold_path` 或备份草稿的 `draft_id`，只清理与本次旧稿匹配的条目（保留其他同名草稿）；
+3. 按原交付方式重新生成明文新稿（单期在 Skill 目录跑 `pipeline.py finalize "<原工作目录>" jianying`，多期在剪辑工作台目录跑 `工具/合并草稿.py "<原日期文件夹>" --only "<各期名>"`）；
+4. 两个入口验收后会自动登记；若索引中仍有其他同名草稿导致冲突，将明文新稿目录改为唯一名称并同步更新新稿 `draft_meta_info.json` 中的 `draft_name`、`draft_fold_path`、`draft_json_file`，再用 `p4j_登记草稿箱.py "<新目录>" --root-meta "<索引路径>"` 补登。
+
+口径与 `剪辑工作台\说明书\工序与闸口.md` 的「`verify-draft` 的验收对象」一节一致。
 
 `overlay` 会在生成的视频轨上写入 `"draft_compose_source": "overlay"`，使用 `--track-name` 自定义轨名时也会写入。带此标记的轨道，以及 `name` 或 `id` 为 `空镜` 或 `overlay`（忽略大小写）的既有轨道，都按空镜校验。每个空镜片段都须被主时间线的实际片段完整覆盖，越界会报错。
 
