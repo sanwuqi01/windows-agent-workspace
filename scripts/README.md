@@ -21,6 +21,8 @@ python scripts\draft_compose.py ledger --batch-dir F:\工作副本\第七批 --s
 
 `verify-draft` 按实际时间校验视频接龙，轨道数组可以乱序。主时间线从 0 开始，轨内片段和相邻接龙轨之间都不能有空隙或重叠。视频片段的 `target_timerange.start`、`target_timerange.duration` 和顶层 `duration` 均须为 JSON 整数，单位为微秒。起点须非负，片段时长须为正，顶层时长须等于主时间线终点。
 
+`verify-draft` 只接受**未加密的生成侧母稿**。剪映打开并保存过草稿后，`draft_content.json` 会被加密（明文 JSON 变成加密串），此时报 `草稿不是未加密 JSON` 是按设计的行为，不代表草稿损坏；草稿箱侧只核明文 `draft_info.json` 的轨道数与总时长。需要完整明文复核时，先按登记报错给出的步骤重新生成明文新稿（单期 `pipeline.py finalize`、多期 `工具/合并草稿.py`）。口径与 `剪辑工作台\说明书\工序与闸口.md` 的「`verify-draft` 的验收对象」一节一致。
+
 `overlay` 会在生成的视频轨上写入 `"draft_compose_source": "overlay"`，使用 `--track-name` 自定义轨名时也会写入。带此标记的轨道，以及 `name` 或 `id` 为 `空镜` 或 `overlay`（忽略大小写）的既有轨道，都按空镜校验。每个空镜片段都须被主时间线的实际片段完整覆盖，越界会报错。
 
 其他视频轨只有在全部片段静音，且每段都被层级严格更低的视频轨完整覆盖时，才按叠加轨处理。比较层级时取高层轨的最小值和低层轨的最大值，缺省的 `render_index` 为 0。叠加轨和字幕轨不计入总时长。视频和音频轨均校验素材路径及绑定。
