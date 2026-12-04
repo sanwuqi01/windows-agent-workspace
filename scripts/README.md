@@ -24,8 +24,8 @@ python scripts\draft_compose.py ledger --batch-dir F:\工作副本\第七批 --s
 按工作台操作规范，`verify-draft` 面向**未加密的生成侧母稿**执行；脚本本身校验传入文件的内容，不检查草稿来源，也不读取 `draft_info.json`。剪映打开并保存过草稿后，`draft_content.json` 会被加密（明文 JSON 变成加密串），此时 `verify-draft` 和 `ledger --reviewer` 报 `草稿不是未加密 JSON：<路径>`（退出码 1）是按设计的行为，不代表草稿损坏；草稿箱侧只按规范核对明文 `draft_info.json` 的轨道数与总时长。需要完整明文复核或重新登记时，按以下 4 步恢复：
 1. 将已被剪映加密接管的同名旧稿目录移到备份位置，腾出原目录；
 2. 打开对应剪映草稿箱索引 `root_meta_info.json`，在 `all_draft_store` 中核对 `draft_fold_path` 或备份草稿的 `draft_id`，只清理与本次旧稿匹配的条目（保留其他同名草稿）；
-3. 按原交付方式重新生成明文新稿（单期在 Skill 目录跑 `pipeline.py finalize "<原工作目录>" jianying`，多期在剪辑工作台目录跑 `工具/合并草稿.py "<原日期文件夹>" --only "<各期名>"`）；
-4. 两个入口验收后会自动登记；若索引中仍有其他同名草稿导致冲突，将明文新稿目录改为唯一名称并同步更新新稿 `draft_meta_info.json` 中的 `draft_name`、`draft_fold_path`、`draft_json_file`，再用 `p4j_登记草稿箱.py "<新目录>" --root-meta "<索引路径>"` 补登。
+3. 按原交付方式重新生成明文新稿（单期在 Skill 目录跑 `"%PY%" 脚本_win/pipeline.py finalize "<原工作目录>" jianying`，多期在剪辑工作台目录跑 `"%PY%" 工具/合并草稿.py "<原日期文件夹>" --only "<原各期名称，按原顺序用英文逗号分隔>"`）；
+4. 两个入口验收后会自动登记；若索引中仍有其他同名草稿导致冲突，将明文新稿目录改为未占用的名称（如原名加「_恢复版」）并同步更新新稿 `draft_meta_info.json` 中的 `draft_name`、`draft_fold_path`、`draft_json_file`，再在 Skill 目录用 `"%PY%" 脚本/p4j_登记草稿箱.py "<实际生成的新草稿目录>" --root-meta "<索引路径>"` 补登。
 
 口径与 `剪辑工作台\说明书\工序与闸口.md` 的「`verify-draft` 的验收对象」一节一致。
 
