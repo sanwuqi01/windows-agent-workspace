@@ -1,0 +1,32 @@
+{
+  "title": "李丹珠叶酸稿_5秒无背景纯文字排版动效Demo",
+  "source_episode": "2026.12.06 李丹珠_1080p_合并剪映草稿",
+  "shots": [
+    {
+      "id": "demo-01-headline",
+      "template": "headline_punch",
+      "start_s": 0.0,
+      "duration_s": 2.45,
+      "anchor_y_px": 250,
+      "source_excerpt": "5.320s-8.760s：不是怀上了再补，而是孕前就要补",
+      "fields": {
+        "headline": "孕前就要补",
+        "subline": "提前 3 个月"
+      }
+    },
+    {
+      "id": "demo-02-contrast",
+      "template": "contrast_pair",
+      "start_s": 2.55,
+      "duration_s": 2.45,
+      "anchor_y_px": 250,
+      "source_excerpt": "26.920s-39.800s：普通叶酸即可……活性叶酸只适合代谢障碍的宝妈",
+      "fields": {
+        "primary_title": "普通叶酸",
+        "primary_note": "多数适用",
+        "secondary_title": "活性叶酸",
+        "secondary_note": "代谢障碍"
+      }
+    }
+  ]
+}
