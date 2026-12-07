@@ -369,3 +369,49 @@ def validate_plan(plan: dict[str, Any]) -> list[dict[str, Any]]:
         if s2 < e1 - 1e-6:
             raise ValueError(f"纯文字排版镜头时间重叠：{s2}s < {e1}s")
     return compiled
+
+
+BEAT_LAYOUT_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
+    "cross_overlap": ("watermark", "cross_phrase", "punch_prefix", "punch_hero"),
+    "staircase_stagger": ("edge_vertical", "bg_num", "step1_small", "step1_big", "step2_track"),
+    "vertical_edge_split": ("left_vertical_hero", "cursor_phrase", "sub_note"),
+    "surround_scatter": ("bg_watermark", "tilt_punch", "stat_num", "stat_unit", "side_vertical", "lower_punch"),
+}
+
+
+def validate_beats_plan(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """Validate a v3 multi-directional spoken-keyword beats plan."""
+    if not isinstance(plan, dict) or not isinstance(plan.get("beats"), list) or not plan["beats"]:
+        raise ValueError("多方向排版计划缺少非空 beats 数组")
+    _check_no_forbidden_keys(plan)
+    accent = str(plan.get("accent_color", COLOR_ACCENT)).upper()
+    if accent not in ALLOWED_COLORS:
+        raise ValueError(f"accent_color {accent} 不在允许列表 {sorted(ALLOWED_COLORS)} 中")
+
+    intervals: list[tuple[float, float]] = []
+    validated: list[dict[str, Any]] = []
+    for idx, beat in enumerate(plan["beats"], 1):
+        if not isinstance(beat, dict):
+            raise ValueError(f"第 {idx} 拍格式错误")
+        layout = beat.get("layout")
+        if layout not in BEAT_LAYOUT_REQUIRED_FIELDS:
+            raise ValueError(f"第 {idx} 拍版式不支持：{layout}（可选：{sorted(BEAT_LAYOUT_REQUIRED_FIELDS)}）")
+        start_s = float(beat.get("start_s", -1))
+        duration_s = float(beat.get("duration_s", 0))
+        if start_s < 0 or not 0.8 <= duration_s <= 6.0:
+            raise ValueError(f"第 {idx} 拍时码无效：start_s={start_s}, duration_s={duration_s}（单拍 0.8–6.0s）")
+        intervals.append((start_s, start_s + duration_s))
+
+        required = BEAT_LAYOUT_REQUIRED_FIELDS[layout]
+        for field in required:
+            val = _clean_phrase(beat.get(field), f"beats[{idx - 1}].{field}")
+            if count_meaningful_chars(val) > 8:
+                raise ValueError(f"第 {idx} 拍字段 {field} 过长（应为 2–6 字重点词）：{val}")
+        validated.append(beat)
+
+    intervals.sort()
+    for (s1, e1), (s2, _) in zip(intervals, intervals[1:]):
+        if s2 < e1 - 1e-6:
+            raise ValueError(f"节拍时间重叠：{s2}s < {e1}s")
+    return validated
+

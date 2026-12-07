@@ -1,0 +1,54 @@
+{
+  "title": "李丹珠叶酸稿_v3多方向重点词纯文字透明排版Demo",
+  "accent_color": "#FFF589",
+  "fps": 30,
+  "duration_s": 6.0,
+  "beats": [
+    {
+      "id": "beat-01",
+      "layout": "cross_overlap",
+      "start_s": 0.0,
+      "duration_s": 1.5,
+      "subtitle_ref": "不是怀上了再补，而是孕前就要补",
+      "watermark": "孕前",
+      "cross_phrase": "不是怀上再补",
+      "punch_prefix": "孕前就要",
+      "punch_hero": "补"
+    },
+    {
+      "id": "beat-02",
+      "layout": "staircase_stagger",
+      "start_s": 1.5,
+      "duration_s": 1.5,
+      "subtitle_ref": "第一，叶酸要提前三个月吃，宝宝神经管闭合在四到六周",
+      "edge_vertical": "第一要点",
+      "bg_num": "03",
+      "step1_small": "提前",
+      "step1_big": "三个月",
+      "step2_track": "神经管闭合"
+    },
+    {
+      "id": "beat-03",
+      "layout": "vertical_edge_split",
+      "start_s": 3.0,
+      "duration_s": 1.5,
+      "subtitle_ref": "第二，普通叶酸即可，不是越贵越好，多数女性代谢正常",
+      "left_vertical_hero": "普通叶酸",
+      "cursor_phrase": "不是越贵越好",
+      "sub_note": "多数女性适用"
+    },
+    {
+      "id": "beat-04",
+      "layout": "surround_scatter",
+      "start_s": 4.5,
+      "duration_s": 1.5,
+      "subtitle_ref": "第三，不是补越多越保险，每天标准量0.4毫克，按标准量吃",
+      "bg_watermark": "超量风险",
+      "tilt_punch": "别补过量",
+      "stat_num": "0.4",
+      "stat_unit": "mg",
+      "side_vertical": "每日标准",
+      "lower_punch": "按标准量吃"
+    }
+  ]
+}

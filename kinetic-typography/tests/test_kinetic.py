@@ -132,6 +132,26 @@ class KineticSchemaTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "已加密"):
                 jianying_tracks.inject_into_draft(enc_path, plan)
 
+    def test_v3_multidirectional_beats_plan_validation(self):
+        example_path = Path(__file__).resolve().parents[1] / "examples" / "lidanzhu_v3_multidir.json"
+        plan = json.loads(example_path.read_text(encoding="utf-8"))
+        beats = schema.validate_beats_plan(plan)
+        self.assertEqual(len(beats), 4)
+        self.assertEqual(
+            [b["layout"] for b in beats],
+            ["cross_overlap", "staircase_stagger", "vertical_edge_split", "surround_scatter"],
+        )
+        # Reject long ASR sentence inside a keyword slot
+        bad = json.loads(example_path.read_text(encoding="utf-8"))
+        bad["beats"][0]["cross_phrase"] = "不是怀上了再补而是孕前就要补叶酸"
+        with self.assertRaisesRegex(ValueError, "过长"):
+            schema.validate_beats_plan(bad)
+        # Reject forbidden background key
+        bad_bg = json.loads(example_path.read_text(encoding="utf-8"))
+        bad_bg["beats"][0]["background"] = "#000000"
+        with self.assertRaisesRegex(ValueError, "严禁背景"):
+            schema.validate_beats_plan(bad_bg)
+
 
 if __name__ == "__main__":
     unittest.main()
