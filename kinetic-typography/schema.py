@@ -398,8 +398,8 @@ def validate_beats_plan(plan: dict[str, Any]) -> list[dict[str, Any]]:
             raise ValueError(f"第 {idx} 拍版式不支持：{layout}（可选：{sorted(BEAT_LAYOUT_REQUIRED_FIELDS)}）")
         start_s = float(beat.get("start_s", -1))
         duration_s = float(beat.get("duration_s", 0))
-        if start_s < 0 or not 0.8 <= duration_s <= 6.0:
-            raise ValueError(f"第 {idx} 拍时码无效：start_s={start_s}, duration_s={duration_s}（单拍 0.8–6.0s）")
+        if start_s < 0 or not 0.8 <= duration_s <= 10.0:
+            raise ValueError(f"第 {idx} 拍时码无效：start_s={start_s}, duration_s={duration_s}（单拍 0.8–10.0s）")
         intervals.append((start_s, start_s + duration_s))
 
         required = BEAT_LAYOUT_REQUIRED_FIELDS[layout]
