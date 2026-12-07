@@ -21,6 +21,8 @@ CODE_DIRS = {
     "cut-workbench-dashboard", "talking-head-auot-cut", "kuaizi-empty-shot/edge-routing",
     "kuaizi-empty-shot/00_项目_筷子平台接入/03_skill_通用生成技能",
     "kinetic-typography", "kinetic-typography/tests",
+    "kinetic-sfx", "kinetic-sfx/tests",
+    "hunyuan-icon-gen", "hunyuan-icon-gen/cloudbase_function", "hunyuan-icon-gen/tests",
 }
 ASSETS = {
     "AGENTS.md", "README.md", "docs/dsh-storyboard.md", "medical-motion/docs/visual-system.md",
@@ -30,6 +32,9 @@ ASSETS = {
     "cut-workbench-dashboard/locale/en.json", "cut-workbench-dashboard/locale/zh.json",
     "kuaizi-empty-shot/edge-routing/edits.json",
     "kinetic-typography/tokens.json",
+    "kinetic-sfx/catalog.json",
+    "hunyuan-icon-gen/tokens.json",
+    "hunyuan-icon-gen/cloudbase_function/package.json",
 }
 ASSETS.update("medical-motion/styles/视频包装效果-竖屏-纸感/" + name for name in
               ("tokens.json", "theme.css", "template.html", "README.md"))

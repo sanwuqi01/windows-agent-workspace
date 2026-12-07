@@ -1,16 +1,19 @@
 #!/usr/bin/env node
 /**
- * Cross-platform (macOS + Win 11) Parameterized Multi-Directional Pure Kinetic Typography Renderer.
+ * Cross-platform (macOS + Win 11) Multi-Directional Pure Kinetic Typography Renderer (v4).
  * 100% Transparent Background (ProRes 4444 yuva444p10le).
+ *
+ * v4 Upgrades:
+ *   1) Per-segment distinct motion catalog (10 animations) — NO two segments in the same beat
+ *      share the same entrance animation, and beats rotate motion signatures automatically.
+ *   2) Slower, breathing editorial pacing (0.85s–1.18s smooth entrance + wider beat-proportional
+ *      stagger intervals so words unfold calmly alongside spoken voice).
+ *   3) Auto-exports precise `sfx_events` (timestamp + motion cue) into `kinetic_manifest.json`
+ *      for zero-manual-work SFX auto-track injection (`kinetic-sfx/attach_sfx.py`).
+ *   4) Windows-safe cleanup (retry/ignore Edge profile EPERM lock on exit) + exact frame ceiling.
  *
  * Usage:
  *   node render_kinetic.mjs <plan.json> <output_dir> [--per-beat] [--preview]
- *
- * Modes:
- *   Default      : Renders one continuous transparent ProRes 4444 .mov across the whole plan duration.
- *   --per-beat   : Renders one compact transparent ProRes 4444 .mov per beat + kinetic_manifest.json
- *                  (recommended for full-episode Jianying overlay tracks: fast render, small files, exact timestamps).
- *   --preview    : Also writes studio-backdrop composited preview MP4 / beat keyframes for visual review.
  */
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -73,6 +76,8 @@ const FFMPEG_BIN = findFfmpegBinary();
 const plan = JSON.parse(fs.readFileSync(planPath, 'utf8').replace(/^\uFEFF/, ''));
 const FPS = Number(plan.fps || 30);
 const ACCENT = String(plan.accent_color || '#FFF589');
+// Pace multiplier: default 1.0 = editorial_slow (0.85s-1.18s entrance); >1 even slower
+const PACE = Number(plan.pace_multiplier || 1.0);
 const resolvedOut = path.resolve(outDir);
 fs.mkdirSync(resolvedOut, { recursive: true });
 
@@ -101,66 +106,144 @@ if (!fontHeavy) {
 const fontHeavyUrl = pathToFileURL(fontHeavy).href;
 const fontLightUrl = pathToFileURL(fontLight).href;
 
+// 10 distinct per-segment animations -> mapped to high-end SFX cues
+const ANIM_TO_SFX = {
+  scale_stamp_slow: 'low_thud',
+  mask_center_out: 'paper_reveal',
+  mask_bottom_rise: 'paper_reveal',
+  mask_top_drop: 'subtle_click',
+  mask_left_wipe: 'paper_reveal',
+  mask_right_wipe: 'whoosh_soft',
+  tracking_collapse: 'whoosh_soft',
+  blur_focus_in: 'shimmer_accent',
+  typewriter_cursor: 'subtle_click',
+  diagonal_skew_glide: 'whoosh_soft',
+};
+
+// Rotated motion choreographies so even beats sharing a spatial layout get DIFFERENT per-segment animations!
+const MOTION_PROFILES = {
+  cross_overlap: [
+    { wm: 'scale_stamp_slow', cross: 'mask_center_out', punch: 'mask_bottom_rise' },
+    { wm: 'blur_focus_in', cross: 'diagonal_skew_glide', punch: 'scale_stamp_slow' },
+  ],
+  staircase_stagger: [
+    { bgnum: 'blur_focus_in', vert: 'mask_top_drop', s1: 'mask_left_wipe', s2: 'tracking_collapse' },
+    { bgnum: 'scale_stamp_slow', vert: 'mask_bottom_rise', s1: 'diagonal_skew_glide', s2: 'mask_right_wipe' },
+  ],
+  vertical_edge_split: [
+    { left: 'mask_top_drop', cur: 'typewriter_cursor', sub: 'mask_bottom_rise' },
+    { left: 'blur_focus_in', cur: 'mask_left_wipe', sub: 'tracking_collapse' },
+  ],
+  surround_scatter: [
+    { wm: 'blur_focus_in', tilt: 'scale_stamp_slow', stat: 'mask_bottom_rise', vert: 'mask_top_drop', lower: 'mask_center_out' },
+    { wm: 'mask_center_out', tilt: 'diagonal_skew_glide', stat: 'blur_focus_in', vert: 'mask_bottom_rise', lower: 'tracking_collapse' },
+  ],
+};
+
+function computeBeatSchedule(beat, variantIdx) {
+  const dur = Number(beat.duration_s);
+  const profiles = MOTION_PROFILES[beat.layout];
+  if (!profiles) throw new Error(`未知版式: ${beat.layout}`);
+  const profile = beat.anim_overrides
+    ? { ...profiles[variantIdx % profiles.length], ...beat.anim_overrides }
+    : profiles[variantIdx % profiles.length];
+
+  // Calm, breathing editorial stagger scaled gracefully with beat duration
+  const span = Math.min(dur * 0.48, 2.4 * PACE);
+  const enter = (base) => Number(Math.min(dur * 0.55, base * PACE).toFixed(3));
+  const at = (ratio) => Number((span * ratio).toFixed(3));
+
+  if (beat.layout === 'cross_overlap') {
+    return [
+      { key: 'wm', anim: profile.wm, delay: at(0.0), enter_dur: enter(0.95), sfx: true },
+      { key: 'cross', anim: profile.cross, delay: at(0.28), enter_dur: enter(0.98), sfx: true },
+      { key: 'punch', anim: profile.punch, delay: at(0.68), enter_dur: enter(0.92), sfx: true },
+    ];
+  }
+  if (beat.layout === 'staircase_stagger') {
+    return [
+      { key: 'bgnum', anim: profile.bgnum, delay: at(0.0), enter_dur: enter(1.05), sfx: false },
+      { key: 's1', anim: profile.s1, delay: at(0.14), enter_dur: enter(0.95), sfx: true },
+      { key: 'vert', anim: profile.vert, delay: at(0.46), enter_dur: enter(0.90), sfx: false },
+      { key: 's2', anim: profile.s2, delay: at(0.76), enter_dur: enter(1.12), sfx: true },
+    ];
+  }
+  if (beat.layout === 'vertical_edge_split') {
+    return [
+      { key: 'left', anim: profile.left, delay: at(0.0), enter_dur: enter(1.02), sfx: true },
+      { key: 'cur', anim: profile.cur, delay: at(0.38), enter_dur: enter(1.15), sfx: true },
+      { key: 'sub', anim: profile.sub, delay: at(0.78), enter_dur: enter(0.95), sfx: false },
+    ];
+  }
+  if (beat.layout === 'surround_scatter') {
+    return [
+      { key: 'wm', anim: profile.wm, delay: at(0.0), enter_dur: enter(1.10), sfx: false },
+      { key: 'tilt', anim: profile.tilt, delay: at(0.12), enter_dur: enter(0.88), sfx: true },
+      { key: 'stat', anim: profile.stat, delay: at(0.45), enter_dur: enter(0.96), sfx: true },
+      { key: 'vert', anim: profile.vert, delay: at(0.65), enter_dur: enter(0.88), sfx: false },
+      { key: 'lower', anim: profile.lower, delay: at(0.86), enter_dur: enter(0.98), sfx: true },
+    ];
+  }
+  return [];
+}
+
 function esc(str) {
   return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 function buildBeatMarkup(beat, idx) {
   const id = `beat_${idx}`;
   if (beat.layout === 'cross_overlap') {
     return `
-    <div class="beat" id="${id}" data-layout="cross_overlap">
-      <div class="co-watermark sh-soft" id="${id}_wm">${esc(beat.watermark)}</div>
-      <div class="co-cross sh-hard" id="${id}_cross">${esc(beat.cross_phrase)}</div>
-      <div class="co-punch-wrap" id="${id}_punch">
+    <div class="beat" id="${id}">
+      <div class="co-watermark sh-soft safe-box" id="${id}_wm">${esc(beat.watermark)}</div>
+      <div class="co-cross sh-hard safe-box" id="${id}_cross">${esc(beat.cross_phrase)}</div>
+      <div class="co-punch-wrap safe-box" id="${id}_punch">
         <span class="co-punch-pre sh-hard">${esc(beat.punch_prefix)}</span><span class="co-punch-hero sh-hard">${esc(beat.punch_hero)}</span>
       </div>
     </div>`;
   }
   if (beat.layout === 'staircase_stagger') {
     return `
-    <div class="beat" id="${id}" data-layout="staircase_stagger">
-      <div class="ss-bgnum" id="${id}_bgnum">${esc(beat.bg_num)}</div>
-      <div class="ss-vert sh-soft" id="${id}_vert">${esc(beat.edge_vertical)}</div>
-      <div class="ss-step1" id="${id}_s1">
+    <div class="beat" id="${id}">
+      <div class="ss-bgnum safe-box" id="${id}_bgnum">${esc(beat.bg_num)}</div>
+      <div class="ss-vert sh-soft safe-box" id="${id}_vert">${esc(beat.edge_vertical)}</div>
+      <div class="ss-step1 safe-box" id="${id}_s1">
         <span class="ss-small sh-hard">${esc(beat.step1_small)}</span><span class="ss-big sh-hard">${esc(beat.step1_big)}</span>
       </div>
-      <div class="ss-step2 sh-hard" id="${id}_s2">${esc(beat.step2_track)}</div>
+      <div class="ss-step2 sh-hard safe-box" id="${id}_s2">${esc(beat.step2_track)}</div>
     </div>`;
   }
   if (beat.layout === 'vertical_edge_split') {
     return `
-    <div class="beat" id="${id}" data-layout="vertical_edge_split">
-      <div class="ve-left sh-hard" id="${id}_left">${esc(beat.left_vertical_hero)}</div>
+    <div class="beat" id="${id}">
+      <div class="ve-left sh-hard safe-box" id="${id}_left">${esc(beat.left_vertical_hero)}</div>
       <div class="ve-right-box">
-        <div class="ve-cursor-row" id="${id}_cur_wrap">
+        <div class="ve-cursor-row safe-box" id="${id}_cur">
           <span class="ve-cursor-text sh-hard" id="${id}_cur_txt">${esc(beat.cursor_phrase)}</span><span class="ve-cursor-bar" id="${id}_cur_bar"></span>
         </div>
-        <div class="ve-sub sh-soft" id="${id}_sub">${esc(beat.sub_note)}</div>
+        <div class="ve-sub sh-soft safe-box" id="${id}_sub">${esc(beat.sub_note)}</div>
       </div>
     </div>`;
   }
   if (beat.layout === 'surround_scatter') {
     return `
-    <div class="beat" id="${id}" data-layout="surround_scatter">
-      <div class="sc-wm" id="${id}_wm">${esc(beat.bg_watermark)}</div>
-      <div class="sc-tilt sh-hard" id="${id}_tilt">${esc(beat.tilt_punch)}</div>
-      <div class="sc-stat-wrap" id="${id}_stat">
+    <div class="beat" id="${id}">
+      <div class="sc-wm safe-box" id="${id}_wm">${esc(beat.bg_watermark)}</div>
+      <div class="sc-tilt sh-hard safe-box" id="${id}_tilt">${esc(beat.tilt_punch)}</div>
+      <div class="sc-stat-wrap safe-box" id="${id}_stat">
         <span class="sc-num sh-hard">${esc(beat.stat_num)}</span><span class="sc-unit sh-soft">${esc(beat.stat_unit)}</span>
       </div>
-      <div class="sc-vert sh-soft" id="${id}_vert">${esc(beat.side_vertical)}</div>
-      <div class="sc-lower sh-hard" id="${id}_lower">${esc(beat.lower_punch)}</div>
+      <div class="sc-vert sh-soft safe-box" id="${id}_vert">${esc(beat.side_vertical)}</div>
+      <div class="sc-lower sh-hard safe-box" id="${id}_lower">${esc(beat.lower_punch)}</div>
     </div>`;
   }
   throw new Error(`未知版式: ${beat.layout}`);
 }
 
-function buildHtml(beats) {
-  const beatsHtml = beats.map((b, i) => buildBeatMarkup(b, i)).join('\n');
+function buildHtml(beatsWithSchedule) {
+  const beatsHtml = beatsWithSchedule.map((b, i) => buildBeatMarkup(b, i)).join('\n');
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -179,38 +262,40 @@ function buildHtml(beats) {
   .beat { position: absolute; inset: 0; opacity: 0; }
   .sh-hard { text-shadow: 0 6px 18px rgba(0, 0, 0, 0.65), 0 2px 4px rgba(0, 0, 0, 0.55); }
   .sh-soft { text-shadow: 0 4px 12px rgba(0, 0, 0, 0.42); }
+  /* Generous safe padding box prevents clip-path from EVER slicing descenders (g/μ/y), italic overhang, or drop shadows */
+  .safe-box { padding: 28px 52px 40px 28px; margin: -28px -52px -40px -28px; overflow: visible; }
 
   /* LAYOUT 1: cross_overlap */
-  .co-watermark { position: absolute; left: 64px; top: 200px; font-weight: 900; font-size: 270px; line-height: 0.95; color: rgba(255, 245, 137, 0.28); letter-spacing: 0.04em; transform-origin: left center; }
-  .co-cross { position: absolute; left: 112px; top: 306px; font-weight: 900; font-size: 74px; line-height: 1.1; color: #FFFFFF; letter-spacing: 0.08em; font-style: italic; }
-  .co-punch-wrap { position: absolute; right: 84px; top: 472px; display: flex; align-items: baseline; white-space: nowrap; }
-  .co-punch-pre { font-weight: 400; font-size: 58px; color: #FFFFFF; letter-spacing: 0.06em; }
-  .co-punch-hero { font-weight: 900; font-size: 142px; line-height: 0.92; color: ${ACCENT}; margin-left: 8px; }
+  .co-watermark { position: absolute; left: 64px; top: 195px; font-weight: 900; font-size: 260px; line-height: 1.25; color: rgba(255, 245, 137, 0.28); letter-spacing: 0.04em; transform-origin: left center; }
+  .co-cross { position: absolute; left: 108px; top: 312px; font-weight: 900; font-size: 74px; line-height: 1.32; color: #FFFFFF; letter-spacing: 0.08em; font-style: italic; white-space: nowrap; }
+  .co-punch-wrap { position: absolute; right: 78px; top: 472px; display: flex; align-items: baseline; white-space: nowrap; transform-origin: right center; }
+  .co-punch-pre { font-weight: 400; font-size: 56px; line-height: 1.32; color: #FFFFFF; letter-spacing: 0.06em; }
+  .co-punch-hero { font-weight: 900; font-size: 138px; line-height: 1.28; color: ${ACCENT}; margin-left: 8px; }
 
   /* LAYOUT 2: staircase_stagger */
-  .ss-bgnum { position: absolute; left: 56px; top: 380px; font-weight: 900; font-size: 290px; line-height: 0.85; color: rgba(255, 255, 255, 0.14); font-style: italic; }
-  .ss-vert { position: absolute; right: 76px; top: 220px; writing-mode: vertical-rl; font-weight: 300; font-size: 40px; color: ${ACCENT}; letter-spacing: 0.36em; }
-  .ss-step1 { position: absolute; left: 96px; top: 245px; display: flex; align-items: baseline; transform-origin: left center; }
-  .ss-small { font-weight: 400; font-size: 56px; color: #FFFFFF; letter-spacing: 0.06em; }
-  .ss-big { font-weight: 900; font-size: 136px; line-height: 0.95; color: ${ACCENT}; margin-left: 10px; font-style: italic; }
-  .ss-step2 { position: absolute; right: 148px; top: 495px; font-weight: 900; font-size: 72px; color: #FFFFFF; white-space: nowrap; }
+  .ss-bgnum { position: absolute; left: 56px; top: 365px; font-weight: 900; font-size: 270px; line-height: 1.22; color: rgba(255, 255, 255, 0.14); font-style: italic; transform-origin: left center; }
+  .ss-vert { position: absolute; right: 64px; top: 215px; writing-mode: vertical-rl; font-weight: 300; font-size: 40px; line-height: 1.3; color: ${ACCENT}; letter-spacing: 0.34em; }
+  .ss-step1 { position: absolute; left: 82px; top: 235px; display: flex; align-items: baseline; white-space: nowrap; transform-origin: left center; }
+  .ss-small { font-weight: 400; font-size: 52px; line-height: 1.32; color: #FFFFFF; letter-spacing: 0.06em; }
+  .ss-big { font-weight: 900; font-size: 126px; line-height: 1.32; color: ${ACCENT}; margin-left: 12px; font-style: italic; }
+  .ss-step2 { position: absolute; right: 148px; top: 495px; font-weight: 900; font-size: 70px; line-height: 1.32; color: #FFFFFF; white-space: nowrap; }
 
   /* LAYOUT 3: vertical_edge_split */
-  .ve-left { position: absolute; left: 72px; top: 215px; writing-mode: vertical-rl; font-weight: 900; font-size: 132px; line-height: 1.0; color: ${ACCENT}; letter-spacing: 0.10em; }
-  .ve-right-box { position: absolute; left: 266px; top: 318px; width: 740px; display: flex; flex-direction: column; align-items: flex-start; gap: 24px; }
+  .ve-left { position: absolute; left: 68px; top: 210px; writing-mode: vertical-rl; font-weight: 900; font-size: 126px; line-height: 1.25; color: ${ACCENT}; letter-spacing: 0.10em; transform-origin: center top; }
+  .ve-right-box { position: absolute; left: 262px; top: 315px; width: 750px; display: flex; flex-direction: column; align-items: flex-start; gap: 22px; }
   .ve-cursor-row { display: inline-flex; align-items: center; white-space: nowrap; }
-  .ve-cursor-text { font-weight: 900; font-size: 86px; line-height: 1.1; color: #FFFFFF; letter-spacing: 0.05em; }
-  .ve-cursor-bar { display: inline-block; width: 12px; height: 82px; background: ${ACCENT}; margin-left: 10px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5); }
-  .ve-sub { font-weight: 300; font-size: 46px; color: rgba(255, 255, 255, 0.84); letter-spacing: 0.22em; padding-left: 4px; }
+  .ve-cursor-text { font-weight: 900; font-size: 82px; line-height: 1.32; color: #FFFFFF; letter-spacing: 0.05em; }
+  .ve-cursor-bar { display: inline-block; width: 12px; height: 80px; background: ${ACCENT}; margin-left: 10px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5); }
+  .ve-sub { font-weight: 300; font-size: 44px; line-height: 1.32; color: rgba(255, 255, 255, 0.84); letter-spacing: 0.22em; padding-left: 4px; white-space: nowrap; }
 
   /* LAYOUT 4: surround_scatter */
-  .sc-wm { position: absolute; left: 0; top: 215px; width: 1080px; text-align: center; font-weight: 900; font-size: 215px; line-height: 1; color: rgba(255, 255, 255, 0.13); letter-spacing: 0.08em; transform-origin: center center; }
-  .sc-tilt { position: absolute; left: 86px; top: 240px; font-weight: 900; font-size: 98px; line-height: 1.05; color: ${ACCENT}; letter-spacing: 0.04em; transform-origin: left center; }
-  .sc-stat-wrap { position: absolute; right: 144px; top: 418px; display: flex; align-items: baseline; white-space: nowrap; }
-  .sc-num { font-weight: 900; font-size: 176px; line-height: 0.88; color: ${ACCENT}; letter-spacing: -0.03em; }
-  .sc-unit { font-weight: 300; font-size: 56px; color: #FFFFFF; margin-left: 8px; }
-  .sc-vert { position: absolute; right: 68px; top: 415px; writing-mode: vertical-rl; font-weight: 300; font-size: 36px; color: rgba(255, 255, 255, 0.85); letter-spacing: 0.28em; }
-  .sc-lower { position: absolute; left: 0; top: 1245px; width: 1080px; text-align: center; font-weight: 900; font-size: 80px; line-height: 1.1; color: #FFFFFF; letter-spacing: 0.12em; }
+  .sc-wm { position: absolute; left: 0; top: 205px; width: 1080px; text-align: center; font-weight: 900; font-size: 205px; line-height: 1.25; color: rgba(255, 255, 255, 0.13); letter-spacing: 0.08em; transform-origin: center center; }
+  .sc-tilt { position: absolute; left: 82px; top: 235px; font-weight: 900; font-size: 94px; line-height: 1.32; color: ${ACCENT}; letter-spacing: 0.04em; transform-origin: left center; white-space: nowrap; }
+  .sc-stat-wrap { position: absolute; right: 144px; top: 412px; display: flex; align-items: baseline; white-space: nowrap; transform-origin: right center; }
+  .sc-num { font-weight: 900; font-size: 168px; line-height: 1.28; color: ${ACCENT}; letter-spacing: -0.03em; }
+  .sc-unit { font-weight: 300; font-size: 54px; line-height: 1.32; color: #FFFFFF; margin-left: 8px; }
+  .sc-vert { position: absolute; right: 64px; top: 412px; writing-mode: vertical-rl; font-weight: 300; font-size: 36px; line-height: 1.3; color: rgba(255, 255, 255, 0.85); letter-spacing: 0.28em; }
+  .sc-lower { position: absolute; left: 0; top: 1235px; width: 1080px; text-align: center; font-weight: 900; font-size: 76px; line-height: 1.32; color: #FFFFFF; letter-spacing: 0.12em; white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -218,14 +303,131 @@ function buildHtml(beats) {
 ${beatsHtml}
 </div>
 <script>
-  const BEATS = ${JSON.stringify(beats)};
+  const BEATS = ${JSON.stringify(beatsWithSchedule)};
   const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
-  const easeOutExpo = (t) => (t >= 1 ? 1 : 1 - Math.pow(2, -10 * t));
+  const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
   const easeOutQuart = (t) => 1 - Math.pow(1 - t, 4);
+  const easeOutQuint = (t) => 1 - Math.pow(1 - t, 5);
   const easeInCubic = (t) => t * t * t;
   const $ = (id) => document.getElementById(id);
-  const pExpo = (local, start, dur) => easeOutExpo(clamp((local - start) / dur));
-  const pQuart = (local, start, dur) => easeOutQuart(clamp((local - start) / dur));
+
+  function applySegmentAnim(el, anim, local, delay, enterDur, baseRotateDeg, extraCtx) {
+    const raw = clamp((local - delay) / Math.max(0.05, enterDur));
+    const rot = baseRotateDeg ? ('rotate(' + baseRotateDeg + 'deg) ') : '';
+
+    // Hide cleanly before segment delay starts
+    if (local < delay) {
+      el.style.opacity = '0';
+      el.style.filter = 'none';
+      return;
+    }
+
+    el.style.filter = 'none';
+    el.style.clipPath = 'none';
+
+    if (anim === 'mask_center_out') {
+      const p = easeOutQuart(raw);
+      const side = ((1 - p) * 50).toFixed(2);
+      el.style.clipPath = raw >= 0.999 ? 'none' : ('inset(0% ' + side + '% 0% ' + side + '%)');
+      el.style.transform = rot + 'translate3d(0,0,0)';
+      el.style.opacity = clamp(p * 1.45).toFixed(3);
+    } else if (anim === 'mask_bottom_rise') {
+      const p = easeOutCubic(raw);
+      el.style.clipPath = raw >= 0.999 ? 'none' : ('inset(' + ((1 - p) * 100).toFixed(2) + '% 0% 0% 0%)');
+      el.style.transform = rot + 'translate3d(0,' + ((1 - p) * 44).toFixed(2) + 'px,0)';
+      el.style.opacity = clamp(p * 1.4).toFixed(3);
+    } else if (anim === 'mask_top_drop') {
+      const p = easeOutCubic(raw);
+      el.style.clipPath = raw >= 0.999 ? 'none' : ('inset(0% 0% ' + ((1 - p) * 100).toFixed(2) + '% 0%)');
+      el.style.transform = rot + 'translate3d(0,' + (-(1 - p) * 34).toFixed(2) + 'px,0)';
+      el.style.opacity = clamp(p * 1.4).toFixed(3);
+    } else if (anim === 'mask_left_wipe') {
+      const p = easeOutQuart(raw);
+      el.style.clipPath = raw >= 0.999 ? 'none' : ('inset(0% ' + ((1 - p) * 100).toFixed(2) + '% 0% 0%)');
+      el.style.transform = rot + 'translate3d(' + (-(1 - p) * 40).toFixed(2) + 'px,0,0)';
+      el.style.opacity = clamp(p * 1.4).toFixed(3);
+    } else if (anim === 'mask_right_wipe') {
+      const p = easeOutQuart(raw);
+      el.style.clipPath = raw >= 0.999 ? 'none' : ('inset(0% 0% 0% ' + ((1 - p) * 100).toFixed(2) + '%)');
+      el.style.transform = rot + 'translate3d(' + ((1 - p) * 40).toFixed(2) + 'px,0,0)';
+      el.style.opacity = clamp(p * 1.4).toFixed(3);
+    } else if (anim === 'scale_stamp_slow') {
+      const p = easeOutQuint(raw);
+      const sc = (1.22 - 0.22 * p).toFixed(4);
+      el.style.transform = rot + 'scale(' + sc + ')';
+      el.style.opacity = clamp(p * 1.35).toFixed(3);
+    } else if (anim === 'tracking_collapse') {
+      const p = easeOutQuart(raw);
+      el.style.letterSpacing = (0.44 - 0.36 * p).toFixed(3) + 'em';
+      el.style.transform = rot + 'translate3d(' + ((1 - p) * 24).toFixed(2) + 'px,0,0)';
+      el.style.opacity = clamp(p * 1.25).toFixed(3);
+    } else if (anim === 'blur_focus_in') {
+      const p = easeOutCubic(raw);
+      const blurPx = ((1 - p) * 16).toFixed(2);
+      const sc = (1.06 - 0.06 * p).toFixed(4);
+      el.style.filter = blurPx > 0.1 ? ('blur(' + blurPx + 'px)') : 'none';
+      el.style.transform = rot + 'scale(' + sc + ')';
+      el.style.opacity = clamp(p * 1.15).toFixed(3);
+    } else if (anim === 'diagonal_skew_glide') {
+      const p = easeOutQuart(raw);
+      const skew = (-(1 - p) * 9).toFixed(2);
+      const tx = (-(1 - p) * 52).toFixed(2);
+      el.style.clipPath = raw >= 0.999 ? 'none' : ('inset(0% ' + ((1 - p) * 100).toFixed(2) + '% 0% 0%)');
+      el.style.transform = rot + 'skewX(' + skew + 'deg) translate3d(' + tx + 'px,0,0)';
+      el.style.opacity = clamp(p * 1.4).toFixed(3);
+    } else if (anim === 'typewriter_cursor' && extraCtx && extraCtx.txt && extraCtx.bar) {
+      el.style.opacity = '1';
+      const p = easeOutCubic(raw);
+      const chars = Math.max(1, (extraCtx.phrase || '').length);
+      const shown = Math.max(1, Math.ceil(p * chars));
+      const rightClip = (((chars - shown) / chars) * 100).toFixed(2);
+      extraCtx.txt.style.clipPath = raw >= 0.999 ? 'none' : ('inset(0% ' + rightClip + '% 0% 0%)');
+      extraCtx.txt.style.opacity = '1';
+      const blink = Math.floor(local * 4.5) % 2 === 0 ? 1 : 0.25;
+      extraCtx.bar.style.opacity = raw < 1 ? '1' : String(blink);
+      const stepPx = Math.round(parseFloat(getComputedStyle(extraCtx.txt).fontSize) * 1.05);
+      extraCtx.bar.style.transform = 'translate3d(' + (-Math.round((chars - shown) * stepPx)) + 'px,0,0)';
+    } else {
+      const p = easeOutCubic(raw);
+      el.style.transform = rot + 'translate3d(0,0,0)';
+      el.style.opacity = p.toFixed(3);
+    }
+  }
+
+  // Deterministic auto-fit guard: measures real rendered glyph widths after fonts load and shrinks
+  // any wide phrase so ZERO characters ever clip against screen margins or adjacent vertical columns.
+  window.__autoFit = function() {
+    function fitWidth(el, maxW) {
+      if (!el) return;
+      const targets = el.children.length > 0 ? Array.from(el.children) : [el];
+      for (let step = 0; step < 12; step++) {
+        const w = el.scrollWidth - 80; // subtract horizontal safe-box padding (52 + 28)
+        if (w <= maxW) break;
+        const ratio = Math.max(0.75, (maxW / w) * 0.96);
+        for (const t of targets) {
+          const cur = parseFloat(getComputedStyle(t).fontSize);
+          if (cur > 24) t.style.fontSize = Math.floor(cur * ratio) + 'px';
+        }
+      }
+    }
+    BEATS.forEach((beat, idx) => {
+      const id = 'beat_' + idx;
+      if (beat.layout === 'cross_overlap') {
+        fitWidth($(id + '_cross'), 890);
+        fitWidth($(id + '_punch'), 900);
+      } else if (beat.layout === 'staircase_stagger') {
+        fitWidth($(id + '_s1'), 760); // Leave >=140px clean clearance before right vertical edge!
+        fitWidth($(id + '_s2'), 740);
+      } else if (beat.layout === 'vertical_edge_split') {
+        fitWidth($(id + '_cur'), 720);
+        fitWidth($(id + '_sub'), 720);
+      } else if (beat.layout === 'surround_scatter') {
+        fitWidth($(id + '_tilt'), 880);
+        fitWidth($(id + '_stat'), 760);
+        fitWidth($(id + '_lower'), 940);
+      }
+    });
+  };
 
   window.__setTime = function(t) {
     BEATS.forEach((beat, idx) => {
@@ -235,100 +437,24 @@ ${beatsHtml}
       const dur = beat.duration_s;
       if (local < 0 || local > dur) { root.style.opacity = '0'; return; }
 
-      const exitDur = Math.min(0.18, dur * 0.12);
+      // Smooth 0.34s editorial fade-out at end of beat
+      const exitDur = Math.min(0.34, dur * 0.14);
       const exitP = local > dur - exitDur ? 1 - easeInCubic(clamp((local - (dur - exitDur)) / exitDur)) : 1;
       root.style.opacity = exitP.toFixed(4);
 
-      if (beat.layout === 'cross_overlap') {
-        const pWm = pQuart(local, 0.0, 0.45);
-        const wm = $(id + '_wm');
-        wm.style.opacity = clamp(pWm * 1.2).toFixed(3);
-        wm.style.transform = 'scale(' + (1.18 - 0.18 * pWm).toFixed(4) + ')';
-
-        const pCr = pExpo(local, 0.14, 0.46);
-        const sideClip = ((1 - pCr) * 50).toFixed(2);
-        const cr = $(id + '_cross');
-        cr.style.clipPath = 'inset(0% ' + sideClip + '% 0% ' + sideClip + '%)';
-        cr.style.opacity = clamp(pCr * 1.5).toFixed(3);
-
-        const pPu = pExpo(local, Math.min(0.45, dur * 0.25), 0.44);
-        const pu = $(id + '_punch');
-        pu.style.clipPath = 'inset(0% 0% ' + ((1 - pPu) * 100).toFixed(2) + '% 0%)';
-        pu.style.transform = 'translate3d(0,' + (-(1 - pPu) * 32).toFixed(2) + 'px,0)';
-        pu.style.opacity = clamp(pPu * 1.5).toFixed(3);
-      } else if (beat.layout === 'staircase_stagger') {
-        const pBg = pQuart(local, 0.0, 0.55);
-        const bg = $(id + '_bgnum');
-        bg.style.opacity = pBg.toFixed(3);
-        bg.style.transform = 'translate3d(' + (-(1 - pBg) * 28).toFixed(2) + 'px,' + ((1 - pBg) * 24).toFixed(2) + 'px,0)';
-
-        const pVt = pExpo(local, 0.10, 0.46);
-        const vt = $(id + '_vert');
-        vt.style.clipPath = 'inset(0% 0% ' + ((1 - pVt) * 100).toFixed(2) + '% 0%)';
-        vt.style.opacity = clamp(pVt * 1.4).toFixed(3);
-
-        const pS1 = pExpo(local, 0.04, 0.46);
-        const s1 = $(id + '_s1');
-        s1.style.clipPath = 'inset(0% ' + ((1 - pS1) * 100).toFixed(2) + '% 0% 0%)';
-        s1.style.transform = 'rotate(-3deg) translate3d(' + (-(1 - pS1) * 46).toFixed(2) + 'px,0,0)';
-        s1.style.opacity = clamp(pS1 * 1.4).toFixed(3);
-
-        const pS2 = pExpo(local, Math.min(0.42, dur * 0.22), 0.52);
-        const s2 = $(id + '_s2');
-        s2.style.letterSpacing = (0.36 - 0.30 * pS2).toFixed(3) + 'em';
-        s2.style.transform = 'translate3d(' + ((1 - pS2) * 36).toFixed(2) + 'px,0,0)';
-        s2.style.opacity = clamp(pS2 * 1.3).toFixed(3);
-      } else if (beat.layout === 'vertical_edge_split') {
-        const pL = pExpo(local, 0.0, 0.48);
-        const l = $(id + '_left');
-        l.style.clipPath = 'inset(0% 0% ' + ((1 - pL) * 100).toFixed(2) + '% 0%)';
-        l.style.transform = 'translate3d(0,' + (-(1 - pL) * 28).toFixed(2) + 'px,0)';
-        l.style.opacity = clamp(pL * 1.4).toFixed(3);
-
-        const txt = $(id + '_cur_txt');
-        const bar = $(id + '_cur_bar');
-        const pC = clamp((local - 0.18) / 0.45);
-        const chars = beat.cursor_phrase.length;
-        const shown = Math.max(0, Math.ceil(easeOutQuart(pC) * chars));
-        const rightClip = (((chars - shown) / chars) * 100).toFixed(2);
-        txt.style.clipPath = 'inset(0% ' + rightClip + '% 0% 0%)';
-        txt.style.opacity = local >= 0.18 ? '1' : '0';
-        const blink = Math.floor(local * 6) % 2 === 0 ? 1 : 0.25;
-        bar.style.opacity = local >= 0.18 ? (pC < 1 ? '1' : String(blink)) : '0';
-        bar.style.transform = 'translate3d(' + (-Math.round((chars - shown) * 88)) + 'px,0,0)';
-
-        const pSub = pExpo(local, Math.min(0.60, dur * 0.28), 0.44);
-        const sub = $(id + '_sub');
-        sub.style.clipPath = 'inset(' + ((1 - pSub) * 100).toFixed(2) + '% 0% 0% 0%)';
-        sub.style.transform = 'translate3d(0,' + ((1 - pSub) * 18).toFixed(2) + 'px,0)';
-        sub.style.opacity = clamp(pSub * 1.3).toFixed(3);
-      } else if (beat.layout === 'surround_scatter') {
-        const pDrift = clamp(local / dur);
-        const wm = $(id + '_wm');
-        wm.style.opacity = clamp(local / 0.25).toFixed(3);
-        wm.style.transform = 'scale(' + (1.0 + 0.07 * pDrift).toFixed(4) + ')';
-
-        const pTi = pExpo(local, 0.04, 0.38);
-        const ti = $(id + '_tilt');
-        ti.style.opacity = clamp(pTi * 1.5).toFixed(3);
-        ti.style.transform = 'rotate(-4deg) scale(' + (1.24 - 0.24 * pTi).toFixed(4) + ')';
-
-        const pSt = pExpo(local, 0.22, 0.44);
-        const st = $(id + '_stat');
-        st.style.clipPath = 'inset(' + ((1 - pSt) * 100).toFixed(2) + '% 0% 0% 0%)';
-        st.style.transform = 'translate3d(0,' + ((1 - pSt) * 44).toFixed(2) + 'px,0)';
-        st.style.opacity = clamp(pSt * 1.4).toFixed(3);
-
-        const pVt = pExpo(local, 0.34, 0.42);
-        const vt = $(id + '_vert');
-        vt.style.clipPath = 'inset(0% 0% ' + ((1 - pVt) * 100).toFixed(2) + '% 0%)';
-        vt.style.opacity = clamp(pVt * 1.3).toFixed(3);
-
-        const pLo = pExpo(local, Math.min(0.55, dur * 0.26), 0.42);
-        const lo = $(id + '_lower');
-        const lc = ((1 - pLo) * 50).toFixed(2);
-        lo.style.clipPath = 'inset(0% ' + lc + '% 0% ' + lc + '%)';
-        lo.style.opacity = clamp(pLo * 1.5).toFixed(3);
+      for (const seg of beat._schedule) {
+        const el = $(id + '_' + seg.key);
+        if (!el) continue;
+        const baseRot = (beat.layout === 'staircase_stagger' && seg.key === 's1') ? -3
+                      : (beat.layout === 'surround_scatter' && seg.key === 'tilt') ? -4 : 0;
+        const extra = (seg.key === 'cur')
+          ? { txt: $(id + '_cur_txt'), bar: $(id + '_cur_bar'), phrase: beat.cursor_phrase }
+          : null;
+        if (seg.key === 'cur' && seg.anim !== 'typewriter_cursor' && extra && extra.bar) {
+          extra.bar.style.opacity = '0';
+          extra.txt.style.clipPath = 'none';
+        }
+        applySegmentAnim(el, seg.anim, local, seg.delay, seg.enter_dur, baseRot, extra);
       }
     });
   };
@@ -382,19 +508,33 @@ class CDPClient {
   close() { this.ws.close(); }
 }
 
-async function renderClip(cdp, beatsForClip, durationS, outMovPath, kfPngPath) {
+async function safeRmDir(dirPath) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      fs.rmSync(dirPath, { recursive: true, force: true });
+      return;
+    } catch {
+      await sleep(250);
+    }
+  }
+  // Ignore residual Windows Edge lock on temp profile rather than failing a successful render
+}
+
+async function renderClip(cdp, beatsWithSchedule, durationS, outMovPath, kfPngPath) {
   const htmlFile = path.join(resolvedOut, '_render_tmp.html');
   const framesDir = path.join(resolvedOut, '_frames_tmp');
-  fs.rmSync(framesDir, { recursive: true, force: true });
+  await safeRmDir(framesDir);
   fs.mkdirSync(framesDir, { recursive: true });
-  fs.writeFileSync(htmlFile, buildHtml(beatsForClip), 'utf8');
+  fs.writeFileSync(htmlFile, buildHtml(beatsWithSchedule), 'utf8');
 
   await cdp.send('Page.navigate', { url: pathToFileURL(htmlFile).href });
   await sleep(350);
   await cdp.send('Runtime.evaluate', { expression: 'document.fonts.ready', awaitPromise: true });
+  await cdp.send('Runtime.evaluate', { expression: 'window.__autoFit()' });
 
-  const totalFrames = Math.max(1, Math.round(durationS * FPS));
-  const kfIndex = Math.min(totalFrames - 1, Math.round(Math.min(1.0, durationS * 0.65) * FPS));
+  // Ceiling frame count avoids 3-7ms short-clip micro-speedup in Jianying
+  const totalFrames = Math.max(1, Math.ceil(durationS * FPS));
+  const kfIndex = Math.min(totalFrames - 1, Math.round(Math.min(durationS * 0.72, durationS - 0.5) * FPS));
 
   for (let f = 0; f < totalFrames; f++) {
     const t = f / FPS;
@@ -411,12 +551,12 @@ async function renderClip(cdp, beatsForClip, durationS, outMovPath, kfPngPath) {
     '-y', '-framerate', String(FPS),
     '-i', path.join(framesDir, 'frame_%04d.png'),
     '-c:v', 'prores_ks', '-profile:v', '4444', '-pix_fmt', 'yuva444p10le',
-    '-alpha_bits', '16',
+    '-alpha_bits', '8',
     outMovPath,
   ], { stdio: 'pipe' });
 
-  fs.rmSync(framesDir, { recursive: true, force: true });
-  fs.rmSync(htmlFile, { force: true });
+  await safeRmDir(framesDir);
+  try { fs.rmSync(htmlFile, { force: true }); } catch {}
 }
 
 async function main() {
@@ -428,6 +568,18 @@ async function main() {
     `--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`,
     `--window-size=${WIDTH},${HEIGHT}`, 'about:blank',
   ], { stdio: 'ignore' });
+
+  const layoutCounts = {};
+  const enrichedBeats = plan.beats.map((beat, idx) => {
+    const count = layoutCounts[beat.layout] || 0;
+    layoutCounts[beat.layout] = count + 1;
+    const schedule = computeBeatSchedule(beat, count);
+    return {
+      ...beat,
+      id: beat.id || `beat-${String(idx + 1).padStart(2, '0')}`,
+      _schedule: schedule,
+    };
+  });
 
   try {
     const wsUrl = await getWsUrl(port);
@@ -442,46 +594,63 @@ async function main() {
 
     if (perBeat) {
       const clips = [];
-      for (let i = 0; i < plan.beats.length; i++) {
-        const beat = plan.beats[i];
-        const beatId = beat.id || `beat-${String(i + 1).padStart(2, '0')}`;
+      const sfxEvents = [];
+      for (const beat of enrichedBeats) {
         const localBeat = { ...beat, start_s: 0.0 };
-        const movPath = path.join(resolvedOut, `${beatId}_${beat.layout}.mov`);
-        const kfPath = wantPreview ? path.join(resolvedOut, `${beatId}_${beat.layout}_kf.png`) : null;
+        const movPath = path.join(resolvedOut, `${beat.id}_${beat.layout}.mov`);
+        const kfPath = wantPreview ? path.join(resolvedOut, `${beat.id}_${beat.layout}_kf.png`) : null;
         await renderClip(cdp, [localBeat], beat.duration_s, movPath, kfPath);
+
+        const segAnims = {};
+        for (const seg of beat._schedule) {
+          segAnims[seg.key] = { anim: seg.anim, delay_s: seg.delay, enter_dur_s: seg.enter_dur };
+          if (seg.sfx) {
+            sfxEvents.push({
+              beat_id: beat.id,
+              segment: seg.key,
+              anim: seg.anim,
+              sfx_category: ANIM_TO_SFX[seg.anim] || 'paper_reveal',
+              time_s: Number((beat.start_s + seg.delay).toFixed(3)),
+            });
+          }
+        }
         clips.push({
-          id: beatId,
+          id: beat.id,
           layout: beat.layout,
           path: movPath,
           start_s: beat.start_s,
           duration_s: beat.duration_s,
           subtitle_ref: beat.subtitle_ref || '',
           keyframe_png: kfPath,
+          segment_animations: segAnims,
         });
       }
       cdp.close();
       const manifestPath = path.join(resolvedOut, 'kinetic_manifest.json');
       const manifest = {
-        schema_version: 3,
+        schema_version: 4,
         accent_color: ACCENT,
+        pace_multiplier: PACE,
         fps: FPS,
         width: WIDTH,
         height: HEIGHT,
         pixel_format: 'yuva444p10le',
         clips,
+        sfx_events: sfxEvents,
       };
       fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
       console.log('KINETIC_PER_BEAT_OK', manifestPath);
     } else {
-      const durationS = Number(plan.duration_s || Math.max(...plan.beats.map((b) => b.start_s + b.duration_s)));
+      const durationS = Number(plan.duration_s || Math.max(...enrichedBeats.map((b) => b.start_s + b.duration_s)));
       const alphaMov = path.join(resolvedOut, 'kinetic_alpha_prores4444.mov');
-      await renderClip(cdp, plan.beats, durationS, alphaMov, null);
+      await renderClip(cdp, enrichedBeats, durationS, alphaMov, null);
       cdp.close();
       console.log('KINETIC_OK', alphaMov);
     }
   } finally {
     try { browser.kill('SIGKILL'); } catch {}
-    fs.rmSync(userDataDir, { recursive: true, force: true });
+    await sleep(300);
+    await safeRmDir(userDataDir);
   }
 }
 

@@ -1,0 +1,10 @@
+{
+  "name": "generate-icon",
+  "version": "1.0.0",
+  "description": "CloudBase function for Tencent Hunyuan hy-image-v3.5-preview editorial icon generation",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "4.0.2",
+    "@cloudbase/ai": "^2.32.0"
+  }
+}
