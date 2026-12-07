@@ -29,3 +29,11 @@ medical-motion/styles/*/preview/
 *.otf
 *.ttf
 *.bak-*
+# Generated media/icon assets must stay strictly isolated from git repo
+hunyuan-icon-gen/generated/
+hunyuan-icon-gen/cache/
+hunyuan-icon-gen/**/*.png
+hunyuan-icon-gen/**/*.jpg
+hunyuan-icon-gen/**/*.webp
+kinetic-typography/cache/
+kinetic-sfx/cache/

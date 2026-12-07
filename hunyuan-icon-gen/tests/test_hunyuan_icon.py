@@ -32,6 +32,21 @@ class HunyuanIconTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             plan_icons.plan_icons_from_text("叶酸", max_icons=0)
 
+    def test_ab_test_generates_three_styles_and_blocks_repo_output(self):
+        plan = plan_icons.plan_icons_from_text("孕前提前三个月吃叶酸", max_icons=1, ab_test=True)
+        self.assertEqual(len(plan["icons"]), 3)
+        self.assertEqual(
+            [i["style_id"] for i in plan["icons"]],
+            ["fine_line", "frosted_3d", "minimal_flat"],
+        )
+        self.assertFalse(plan["storage_isolation"]["store_in_repo"])
+        with tempfile.TemporaryDirectory() as folder:
+            src = Path(folder) / "s.txt"
+            src.write_text("叶酸", encoding="utf-8")
+            bad_out = Path(__file__).resolve().parents[1] / "should_be_blocked.json"
+            with self.assertRaisesRegex(ValueError, "禁止将生成的图标计划数据写入代码仓库目录"):
+                plan_icons.main([str(src), str(bad_out)])
+
     def test_remove_bg_creates_valid_rgba_png(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
