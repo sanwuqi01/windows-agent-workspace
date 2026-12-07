@@ -1,15 +1,22 @@
-﻿# 医疗口播代码动效
+﻿# 医疗口播分镜规划与旧版代码动效（Legacy Deprecated）
 
-DSH 阅读整期已定稿 UTF-8 口播正文，按语义挑选确实适合代码动效的段落，可为零个。每镜保留可定位的连续原文、字符区间、信息关系、屏显原文与断行位置，再编写 HTML、SVG/CSS 和 GSAP 时间线，Win 11 本机的 OpenMotion 将其渲染为全画幅无声 MP4，供剪映插入。默认竖屏 1080×1920、30 fps。
+> **DEPRECATED（2026-12-07）**：旧版 `code_shots`（带背景 HTML/OpenMotion 卡片动效）已**默认关闭并从 DSH 生产流程下架**。当前 `plan.cmd` 默认以 `--kuaizi-only` 模式运行，仅规划 `kuaizi_shots`（筷子 AI 空镜），绝不触发旧版代码动效渲染。如需历史回溯，须显式传入 `--allow-legacy-code-shots`。
 
-## 整稿入口
+## 整稿入口（默认仅规划筷子 AI 空镜）
 
 在本模块目录运行。`outputs` 为 Git 忽略的工作区产物目录；真实文案放在仓库外。
 
 ```bat
-plan.cmd C:\work\final-script.txt outputs\episode-01
-plan.cmd C:\work\final-script.txt outputs\episode-02 --plan-only --mixed
-plan.cmd C:\work\final-script.txt outputs\episode-02 --resume
+plan.cmd C:\work\final-script.txt outputs\episode-02 --kuaizi-only
+```
+
+- 默认模式输出 `storyboard.json`（`mode: "kuaizi_only"`、`code_shots: []`、`kuaizi_shots: [...]`），直接交给 `kuaizi-empty-shot\...\storyboard.mjs plan ... --shots` 编译。
+- 旧版命令 `plan.cmd ... --mixed` 现亦自动收口为 `--kuaizi-only` 并输出弃用提示，防止误触发旧版 HTML/MP4 渲染。
+- 若需兼容旧版带背景 `code_shots`（仅限历史排障，禁止常规生产）：
+
+```bat
+plan.cmd C:\work\final-script.txt outputs\episode-01 --allow-legacy-code-shots --plan-only
+plan.cmd C:\work\final-script.txt outputs\episode-01 --allow-legacy-code-shots --resume
 ```
 
 可用 `--model deepseek-v4-pro` 覆盖规划模型（默认读取 `DSH_PLAN_MODEL`）。结构化镜头的 `template` 与 `fields` 由本地模板引擎校验并渲染。

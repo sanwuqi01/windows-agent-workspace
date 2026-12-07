@@ -10,7 +10,7 @@
 |---|---|---|
 | 批次原素材定位、`_打标` 复制、1080×1920 转码、`.docx` 标题修复、初始化清单 | `python scripts\batch_intake.py` | `scripts\README.md` |
 | 视频打标、口播剪辑、重点词（`--density 3-4s --min-gap 2`）、中性音效 | `talking-head-auot-cut\工作台环境.cmd` + `workbench.py` | `talking-head-auot-cut\AGENTS.md` |
-| 整期科普代码动效（支持模板直渲 / 纸感风格包）与混合分镜规划 | `medical-motion\plan.cmd` / `styles\视频包装效果-竖屏-纸感\new_shot.py` | `docs\dsh-storyboard.md` · `medical-motion\README.md` |
+| 整期筷子 AI 空镜规划（旧版 `code_shots` 代码动效已下架停用） | `medical-motion\plan.cmd ... --kuaizi-only` | `docs\dsh-storyboard.md` · `medical-motion\README.md` |
 | 筷子 AI 空镜与封面（仅走已登录 Edge CDP，先 `probe`） | `kuaizi-empty-shot\...\storyboard.mjs` & `generate.mjs` | `kuaizi-empty-shot\WORKSPACE.md` |
 | 五段章节进度条窄条 MP4（按最终成片字幕对齐） | `chapter-progress-bar\run.cmd` | `chapter-progress-bar\AGENT.md` |
 | 空镜/动效轨回填剪映、草稿结构校验、更新 `交付清单.json` | `python scripts\draft_compose.py` | `scripts\README.md` |
@@ -18,12 +18,12 @@
 
 ## 2. 广济医生 IP 固定串联顺序
 
-`① batch_intake 入库 → ② tagging 打标 → ③ talking-head 单期口播（重点词+音效） → ④ 定标题改名（2–12字） → ⑤ 封面 / 筷子空镜 / 代码动效 / 章节条 → ⑥ draft_compose 回填与校验 → ⑦ 合并并登记单一终稿 + 更新交付清单.json`
+`① batch_intake 入库 → ② tagging 打标 → ③ talking-head 单期口播（重点词+音效） → ④ 定标题改名（2–12字） → ⑤ 封面 / 筷子空镜（--kuaizi-only）/ 章节条（旧版代码动效已停用） → ⑥ draft_compose 回填与校验 → ⑦ 合并并登记单一终稿 + 更新交付清单.json`
 
 - 生产入口统一在 `F:\agent\`；`E:\广济工作台` 为只读历史备份，禁止写入。
 - 目录名 `talking-head-auot-cut` 为既有拼写，保留不改名。
 - 筷子空镜**唯一四段式**：`<口播原句压成一句>，<≤15字机制锚点>。生成合适的3D医学科普动画，画面里不要出现任何文字。`（写实空景改为 `写实摄影空镜`，并加 `画面里不要出现人物`；禁写镜头/打光/色调/画幅词；空镜零真人；新主题先试 1 条抽帧再放量）。
-- 代码动效底边 **≤1450px**（底部留给字幕），屏幕文字逐字取自原文并保留限定词；纸感浅底需同步处理字幕对比。
+- 旧版带背景 `code_shots` 代码动效已下架停用（默认关闭）；禁止在 DSH 生产中传入 `--allow-legacy-code-shots`。
 
 ## 3. 五条不可绕过红线
 

@@ -43,11 +43,11 @@ class PlanTests(unittest.TestCase):
         for changes in ({"template": "missing"}, {"fields": {}},
                         {"fields": {**fields, "items": ["新增结论"]}}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
-                plan.validate_plan({**raw, "code_shots": [{**shot, **changes}]}, source, False)
+                plan.validate_plan({**raw, "code_shots": [{**shot, **changes}]}, source, False, allow_code_shots=True)
         with tempfile.TemporaryDirectory() as folder:
             script, out = Path(folder) / "script", Path(folder).resolve() / "out"
             script.write_text(source, encoding="utf-8")
-            argv = ["plan.py", str(script), str(out)]
+            argv = ["plan.py", str(script), str(out), "--allow-legacy-code-shots"]
             with mock.patch.object(plan, "worker_plan", return_value=raw), mock.patch.object(
                 sys, "argv", argv + ["--plan-only", "--theme", "paper", "--subtitle-scrim"]
             ):
@@ -78,23 +78,23 @@ class PlanTests(unittest.TestCase):
             "code_shots": [{"source_quote": "先做第一步，再观察变化。", "visual_brief": "先显示第一步方框，再以箭头显示观察变化。", "seconds": 6}],
             "kuaizi_shots": [{"source_sentence": "这里是另一处画面。", "summary": "另一处画面", "anchor": "画面", "style": "warmReal"}],
         }
-        codes, ai = plan.validate_plan(raw, source, True)
+        codes, ai = plan.validate_plan(raw, source, True, allow_code_shots=True)
         self.assertEqual((codes[0]["start"], codes[0]["end"]), (0, 12))
         self.assertEqual(ai[0]["source_sentence"], source[ai[0]["start"]:ai[0]["end"]])
         raw["kuaizi_shots"][0]["source_sentence"] = "再观察变化。"
         with self.assertRaisesRegex(ValueError, "重叠"):
-            plan.validate_plan(raw, source, True)
+            plan.validate_plan(raw, source, True, allow_code_shots=True)
 
     def test_information_only_brief_and_legacy_plan(self):
         quote = "先核对胶囊的名称，再核对剂量。"
         shot = {"source_quote": quote, "visual_brief": "先读“胶囊的名称”，再读“剂量”，两者按原文顺序呈现。", "seconds": 6}
         raw = {"code_shots": [shot], "kuaizi_shots": []}
-        plan.validate_plan(raw, quote, False)
+        plan.validate_plan(raw, quote, False, allow_code_shots=True)
         shot["visual_brief"] += " 用渐变底。"
         with self.assertRaisesRegex(ValueError, "美术描述"):
-            plan.validate_plan(raw, quote, False)
+            plan.validate_plan(raw, quote, False, allow_code_shots=True)
         shot["seconds"] = 2
-        plan.validate_plan(raw, quote, False, legacy=True)
+        plan.validate_plan(raw, quote, False, legacy=True, allow_code_shots=True)
 
     def test_layout_failure_gets_exactly_one_correction(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -132,7 +132,7 @@ class PlanTests(unittest.TestCase):
                 (target / "project" / "index.html").write_text(html.read_text(encoding="utf-8"), encoding="utf-8")
                 raise RuntimeError("render failed")
 
-            with mock.patch.object(plan, "worker_plan", return_value=raw), mock.patch.object(generate, "generate_html", return_value="<html></html>"), mock.patch.object(generate, "render_html", side_effect=fail_render), mock.patch.object(sys, "argv", ["plan.py", str(source), str(output)]):
+            with mock.patch.object(plan, "worker_plan", return_value=raw), mock.patch.object(generate, "generate_html", return_value="<html></html>"), mock.patch.object(generate, "render_html", side_effect=fail_render), mock.patch.object(sys, "argv", ["plan.py", str(source), str(output), "--allow-legacy-code-shots"]):
                 with self.assertRaisesRegex(RuntimeError, "render failed"):
                     plan.main()
             self.assertTrue((output / "storyboard.json").is_file())
@@ -143,13 +143,68 @@ class PlanTests(unittest.TestCase):
                 self.assertEqual(html, target / "project" / "index.html")
                 (target / "motion.mp4").write_bytes(b"test")
 
-            with mock.patch.object(generate, "generate_html", side_effect=AssertionError("must reuse HTML")), mock.patch.object(plan, "render_html", side_effect=finish_render), mock.patch.object(sys, "argv", ["plan.py", str(source), str(output), "--resume"]):
+            with mock.patch.object(generate, "generate_html", side_effect=AssertionError("must reuse HTML")), mock.patch.object(plan, "render_html", side_effect=finish_render), mock.patch.object(sys, "argv", ["plan.py", str(source), str(output), "--resume", "--allow-legacy-code-shots"]):
                 plan.main()
             saved = json.loads((output / "storyboard.json").read_text(encoding="utf-8"))
             saved["code_shots"][0]["visual_brief"] += " 修改"
             (output / "storyboard.json").write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
-            with mock.patch.object(sys, "argv", ["plan.py", str(source), str(output), "--resume"]):
+            with mock.patch.object(sys, "argv", ["plan.py", str(source), str(output), "--resume", "--allow-legacy-code-shots"]):
                 with self.assertRaisesRegex(ValueError, "方案已变更"):
+                    plan.main()
+
+    def test_default_kuaizi_only_blocks_legacy_code_shots_and_skips_render(self):
+        source = "很多宝妈这时候还不知道自己怀孕了。"
+        kuaizi_raw = {
+            "code_shots": [],
+            "kuaizi_shots": [{
+                "source_sentence": source,
+                "summary": "孕早期很多宝妈尚未察觉怀孕",
+                "anchor": "验孕棒与日历",
+                "style": "warmReal",
+            }],
+        }
+        # Default validate_plan rejects non-empty code_shots
+        with self.assertRaisesRegex(ValueError, "已停用"):
+            plan.validate_plan({
+                "code_shots": [{"source_quote": source, "visual_brief": "先显示文字再切换下一句说明内容。", "seconds": 5}],
+                "kuaizi_shots": [],
+            }, source, True)
+
+        # Default CLI invocation (and --mixed without --allow-legacy-code-shots) runs kuaizi_only and never renders
+        for extra_args in ([], ["--kuaizi-only"], ["--mixed"]):
+            with self.subTest(extra_args=extra_args), tempfile.TemporaryDirectory() as folder:
+                script, out = Path(folder) / "script.txt", Path(folder).resolve() / "out"
+                script.write_text(source, encoding="utf-8")
+                with mock.patch.object(plan, "worker_plan", return_value=kuaizi_raw) as wp, \
+                     mock.patch.object(plan, "render_html", side_effect=AssertionError("must not render")), \
+                     mock.patch.object(plan, "generate_and_render", side_effect=AssertionError("must not render")), \
+                     mock.patch.object(sys, "argv", ["plan.py", str(script), str(out)] + extra_args):
+                    plan.main()
+                self.assertTrue(wp.call_args.kwargs["kuaizi_only"])
+                saved = json.loads((out / "storyboard.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved["mode"], "kuaizi_only")
+                self.assertEqual(saved["code_shots"], [])
+                self.assertEqual(len(saved["kuaizi_shots"]), 1)
+
+    def test_resume_rejects_legacy_code_shots_without_explicit_opt_in(self):
+        source = "先做第一步，再观察变化。"
+        raw = {"code_shots": [{"source_quote": source, "visual_brief": "画面左侧先显示第一步文字，再通过箭头展示观察变化过程。", "seconds": 5}], "kuaizi_shots": []}
+        with tempfile.TemporaryDirectory() as folder:
+            script, out = Path(folder) / "script.txt", Path(folder).resolve() / "out"
+            script.write_text(source, encoding="utf-8")
+            with mock.patch.object(plan, "worker_plan", return_value=raw), \
+                 mock.patch.object(sys, "argv", ["plan.py", str(script), str(out), "--allow-legacy-code-shots", "--plan-only"]):
+                plan.main()
+            with mock.patch.object(sys, "argv", ["plan.py", str(script), str(out), "--resume"]):
+                with self.assertRaisesRegex(ValueError, "已停用"):
+                    plan.main()
+
+    def test_mutually_exclusive_kuaizi_only_and_legacy_flag(self):
+        with tempfile.TemporaryDirectory() as folder:
+            script, out = Path(folder) / "script.txt", Path(folder).resolve() / "out"
+            script.write_text("原文。", encoding="utf-8")
+            with mock.patch.object(sys, "argv", ["plan.py", str(script), str(out), "--kuaizi-only", "--allow-legacy-code-shots"]):
+                with self.assertRaises(SystemExit):
                     plan.main()
 
 

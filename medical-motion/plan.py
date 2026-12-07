@@ -1,4 +1,4 @@
-"""Plan an approved full narration, then render only its code-motion shots."""
+"""Plan an approved full narration for Kuaizi AI empty shots (default) or legacy code-motion shots (deprecated)."""
 import argparse
 import hashlib
 import json
@@ -62,8 +62,19 @@ def locate(source, quote):
     return matches[0].span()
 
 
-def worker_plan(source, mixed, model=None):
-    prompt = f"""你是医疗科普视频分镜规划者。阅读下面整期已定稿的口播正文，只返回一个 JSON 对象，不加 Markdown 或解释。
+def worker_plan(source, mixed, model=None, *, kuaizi_only=False):
+    if kuaizi_only:
+        prompt = f"""你是医疗科普视频 AI 空镜分镜规划者。阅读下面整期已定稿的口播正文，只返回一个 JSON 对象，不加 Markdown 或解释。
+JSON 格式：{{"code_shots":[],"kuaizi_shots":[{{"source_sentence":"原文连续片段","summary":"忠实压缩句","anchor":"1–15字单一可视机制或物象","style":"medical3d"}}]}}。
+本次仅规划筷子 AI 空镜（kuaizi_shots），code_shots 必须为空数组 []（旧版带背景代码动效已下架停用）。
+如有明确适合 3D 医疗机制或温暖写实空景的 AI 空镜，可选少量 kuaizi_shots；写实画面仅限无人物的器械、检查单或环境空景，禁止出现人物。style 仅 medical3d 或 warmReal。
+每个 source_sentence 必须是正文中唯一可定位的连续原文，保留原字词、否定、条件、数字和标点；不同镜头的原文范围不能重叠，也不能重复同一片段。
+summary 忠实压缩成一个完整句子，可有一个句末标点，小数点保留；anchor 为 1–15 字单一具体可视物象或机制，不含标点或空白。没有合适片段时 kuaizi_shots 可为空数组。
+全文如下：
+{source}
+"""
+    else:
+        prompt = f"""你是医疗科普视频分镜规划者。阅读下面整期已定稿的口播正文，只返回一个 JSON 对象，不加 Markdown 或解释。
 JSON 格式：{{"code_shots":[{{"source_quote":"原文连续片段","template":"checklist","fields":{{"title":"原文短语","items":["原文要点"]}},"seconds":6}}],"kuaizi_shots":[{{"source_sentence":"原文连续片段","summary":"忠实压缩句","anchor":"1–15字单一可视机制或物象","style":"medical3d"}}]}}。
 每个 code_shots 优先给出 template 和 fields。fields 均含 title，可选 kicker、index_label。checklist 用 items (1–4)，steps 用 items (2–4)，均可加 sub、foot；compare 用 left_label、left_items、right_label、right_items（每栏 1–3 项）；negation 用 wrong、right，可加 points（1–2）；compare 和 negation 可加 foot；takeaway 用 points（1–3）和 conclusion。列表字段必须是字符串数组。屏显字段逐字取自 source_quote，保留限定词，以 / 标注语义断行，每行至多9个全角字，双栏文字更短。仅五种版式均无法表达时省略 template 和 fields，写 visual_brief 供自由生成。
 code_shots 每镜只讲一件事。可选并列列举（2–4 项）、条件或因果链、前后对比、步骤流程、否定结论或原文自带的数量结构。选择最少的必要镜头，可为零。跳过纯铺垫、悬念、自我介绍、号召、合规收束、抽象泛谈、与已有空镜同义或不足 3 秒的段落。seconds 为 3–30 的整数。
@@ -83,7 +94,7 @@ visual_brief 只写信息结构：先讲什么关系、再讲什么、最后落�
                                 check=True, timeout=900)
         try:
             raw = extract_json_object(result.stdout.decode("utf-8-sig"))
-            validate_plan(raw, source, mixed)
+            validate_plan(raw, source, True if kuaizi_only else mixed, allow_code_shots=not kuaizi_only)
             return raw
         except ValueError as error:
             if attempt:
@@ -91,9 +102,11 @@ visual_brief 只写信息结构：先讲什么关系、再讲什么、最后落�
             prompt += f"\n上次计划未通过检查：{error}。请修正后重新返回完整 JSON。\n"
 
 
-def validate_plan(raw, source, mixed, *, legacy=False):
+def validate_plan(raw, source, mixed, *, legacy=False, allow_code_shots=False):
     if not isinstance(raw, dict) or not isinstance(raw.get("code_shots"), list) or not isinstance(raw.get("kuaizi_shots"), list):
         raise ValueError("分镜计划缺少 code_shots 或 kuaizi_shots 数组")
+    if not allow_code_shots and raw["code_shots"]:
+        raise ValueError("旧版 code_shots 已停用（默认关闭），仅允许规划 kuaizi_shots；code_shots 必须为空数组")
     if not mixed and raw["kuaizi_shots"]:
         raise ValueError("未指定 --mixed 时不能规划 AI 空镜")
     intervals = []
@@ -159,16 +172,25 @@ def validate_plan(raw, source, mixed, *, legacy=False):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="从整期已定稿口播规划镜头并生成 OpenMotion MP4")
+    parser = argparse.ArgumentParser(description="从整期已定稿口播规划筷子 AI 空镜（默认）；旧版 code_shots 代码动效已停用")
     parser.add_argument("manuscript", type=Path, help="整期已定稿正文 UTF-8 文件")
     parser.add_argument("output", type=Path, help="本期工作区输出目录")
     parser.add_argument("--plan-only", action="store_true", help="只保存分镜计划，不生成 MP4")
     parser.add_argument("--resume", action="store_true", help="读取已有 storyboard.json 继续生成")
-    parser.add_argument("--mixed", action="store_true", help="额外规划筷子 AI 空镜候选，不调用筷子")
+    parser.add_argument("--kuaizi-only", action="store_true", help="仅规划筷子 AI 空镜（默认模式），绝不触发旧版 code_shots 渲染")
+    parser.add_argument("--mixed", action="store_true", help="[已弃用] 旧版混合规划开关；默认已收口为仅规划 kuaizi_shots，需搭配 --allow-legacy-code-shots 才含旧版 code_shots")
+    parser.add_argument("--allow-legacy-code-shots", action="store_true", help="[已弃用] 显式允许规划或渲染旧版带背景 code_shots 动画")
     parser.add_argument("--model", default=os.environ.get("DSH_PLAN_MODEL"))
     parser.add_argument("--theme", choices=("obsidian", "porcelain", "paper", "kraft", "dark-teal"))
     parser.add_argument("--subtitle-scrim", action="store_true")
     args = parser.parse_args()
+    if args.kuaizi_only and args.allow_legacy_code_shots:
+        parser.error("--kuaizi-only 与 --allow-legacy-code-shots 不能同时使用")
+    kuaizi_only = not args.allow_legacy_code_shots
+    if args.allow_legacy_code_shots:
+        print("[DEPRECATED] --allow-legacy-code-shots 已弃用：旧版带背景 code_shots 动画已从 DSH 生产下架，请迁移至无背景纯文字排版动效。", file=sys.stderr)
+    elif args.mixed:
+        print("[DEPRECATED] 旧版 code_shots 已默认关闭：--mixed 将按 --kuaizi-only 执行，仅输出 kuaizi_shots（AI 空镜）计划。", file=sys.stderr)
     source = args.manuscript.read_text(encoding="utf-8-sig").strip()
     if not source:
         parser.error("整稿为空")
@@ -179,24 +201,39 @@ def main():
         plan = parse_json(plan_path.read_text(encoding="utf-8"))
         if plan.get("source_sha256") != digest:
             raise ValueError("正文与已保存分镜计划不一致，不能续跑")
-        mixed = bool(plan.get("mixed"))
+        mixed = bool(plan.get("mixed")) or plan.get("mode") == "kuaizi_only"
         if plan.get("schema_version") not in (1, 2):
             raise ValueError("不支持的分镜计划版本")
-        codes, ai = validate_plan(plan, source, mixed, legacy=plan["schema_version"] == 1)
+        if plan.get("code_shots") and not args.allow_legacy_code_shots:
+            raise ValueError("该分镜计划包含已停用的旧版 code_shots；如需强制续跑旧版代码动效渲染，请显式传入 --allow-legacy-code-shots")
+        codes, ai = validate_plan(
+            plan, source, mixed,
+            legacy=plan["schema_version"] == 1,
+            allow_code_shots=args.allow_legacy_code_shots,
+        )
         if codes != plan["code_shots"] or ai != plan["kuaizi_shots"]:
             raise ValueError("计划引用位置或内容与原文不一致")
     else:
         if output.exists():
             parser.error("输出目录已存在；续跑请使用 --resume")
-        raw = worker_plan(source, args.mixed, args.model)
-        codes, ai = validate_plan(raw, source, args.mixed)
+        mixed = True if kuaizi_only else args.mixed
+        raw = worker_plan(source, mixed, args.model, kuaizi_only=kuaizi_only)
+        codes, ai = validate_plan(raw, source, mixed, allow_code_shots=args.allow_legacy_code_shots)
         output.mkdir(parents=True)
-        plan = {"schema_version": 2, "source_sha256": digest, "mixed": args.mixed,
-                "theme": args.theme or "obsidian", "subtitle_scrim": args.subtitle_scrim,
-                "code_shots": codes, "kuaizi_shots": ai}
+        plan = {
+            "schema_version": 2,
+            "mode": "kuaizi_only" if kuaizi_only else "legacy_code_shots",
+            "source_sha256": digest,
+            "mixed": mixed,
+            "code_shots": codes,
+            "kuaizi_shots": ai,
+        }
+        if not kuaizi_only:
+            plan["theme"] = args.theme or "obsidian"
+            plan["subtitle_scrim"] = args.subtitle_scrim
         plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(plan_path)
-    if args.plan_only:
+    if args.plan_only or kuaizi_only:
         return
     theme = args.theme or plan.get("theme", "obsidian")
     scrim = theme == "porcelain" or (theme in ("paper", "kraft") and

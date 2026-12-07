@@ -4,7 +4,7 @@
 
 | 路径 | 职责与使用条件 |
 |---|---|
-| [medical-motion/](medical-motion/README.md) | DSH 从整期科普稿选出适合图解的原句，优先用清单、步骤、双栏对比、误区否定、结论五种模板直出 HTML，经 OpenMotion 输出无声 MP4。支持曜石黑、白瓷、米黄纸和牛皮纸主题，非标镜头回退自由生成。 |
+| [medical-motion/](medical-motion/README.md) | 默认以 `--kuaizi-only` 模式规划筷子 AI 空镜（输出 `storyboard.json` 供 `storyboard.mjs` 编译）。旧版带背景 `code_shots` HTML/OpenMotion 动效已下架停用（deprecated / 默认关闭），仅在显式 `--allow-legacy-code-shots` 时启用。 |
 | [scripts/](scripts/README.md) | 批次定位与独立入库、草稿回填及校验、交付清单登记、备份后同步受管代码。 |
 | `chapter-progress-bar/` | DSH 从打标文案提炼五段，工具检查章节、按最终字幕对时，生成可放到剪映轨道上的 MP4。带合成示例和测试。 |
 | `cut-workbench-dashboard/` | DSH 工作台插件，按[批次交付清单](cut-workbench-dashboard/README.md)核对单期产物，分别展示草稿已生成和人工已验收。 |
