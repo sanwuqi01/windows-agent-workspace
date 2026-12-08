@@ -271,7 +271,7 @@ def _timed_ranges(
                     raise ValueError(f"{field} 的结束时间必须晚于开始时间")
                 end_us = _to_us(end)
                 if both:
-                    duration_end_us = start_us + _to_us(length)
+                    duration_end_us = _to_us(computed)
                     if abs(end_us - duration_end_us) > 1_000:
                         raise ValueError(f"两种结束时间相差超过 0.001 秒（{end_us} µs / {duration_end_us} µs）")
                     end_us = max(end_us, duration_end_us)

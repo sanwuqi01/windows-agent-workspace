@@ -349,9 +349,27 @@ def _commit_injection(
                 _publish_alpha_copy(alpha, local)
 
         _publish_file(target, lambda staged: staged.write_text(rendered, encoding="utf-8", newline="\n"))
-        for local, (asset, _) in pending.items():
-            if asset.cached is None and asset.shared is not None:
-                _publish_alpha_copy(local, asset.shared)
+
+
+def _sync_shared_cache(assets: list[IconAsset]) -> list[str]:
+    entries = {asset.shared: asset.local for asset in assets
+               if asset.shared is not None and asset.cached != asset.shared}
+    warnings = []
+    for shared, local in entries.items():
+        try:
+            if shared.is_file():
+                try:
+                    validate_rgba_png(shared)
+                except ValueError:
+                    pass
+                else:
+                    continue
+            _publish_alpha_copy(local, shared)
+        except (OSError, ValueError) as exc:
+            warning = f"草稿已提交，共享缓存条目 {shared} 未同步完成：{exc}。可用相同参数重试补齐。"
+            warnings.append(warning)
+            print(f"ICON_SHARED_CACHE_WARNING: {warning}", file=sys.stderr)
+    return warnings
 
 
 def generate_icons_via_http(
@@ -470,7 +488,7 @@ def _draft_duration_s(draft: dict, *, strict: bool, required: bool) -> Decimal |
             start, duration = time.get("start"), time.get("duration")
             if type(start) is int and type(duration) is int and start >= 0 and duration > 0:
                 layer = segment.get("render_index", track.get("render_index", 0))
-                intervals.append((start, start + duration, layer))
+                intervals.append((start, start + duration, layer if type(layer) in (int, float) else 0))
         if not intervals:
             continue
         intervals.sort(key=lambda interval: interval[0])
@@ -479,12 +497,12 @@ def _draft_duration_s(draft: dict, *, strict: bool, required: bool) -> Decimal |
             if left > end:
                 break
             end = max(end, right)
-        spans.append((start, not any(layer == 0 for _, _, layer in intervals), end))
+        spans.append((start, min(layer for _, _, layer in intervals), end))
 
     # The first base video track can be followed by episode tracks laid end to end.
     # Other overlapping tracks cannot extend the main timeline.
     main_end = 0
-    for start, _, end in sorted(spans, key=lambda span: span[:2]):
+    for start, _, end in sorted(spans, key=lambda span: (span[0], span[1], -span[2])):
         if start == main_end:
             main_end = end
 
@@ -643,10 +661,16 @@ def inject_icon_track(
             "draft_compose_source": "overlay",
         })
 
+    shared_cache_warnings = []
     if new_segments or removed_managed_tracks or target != draft_content_path:
         rendered = json.dumps(draft, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
-        _commit_injection([asset for _, _, _, asset in prepared], cache_dir, target, rendered, get_http_config)
-    return {"track_name": TRACK_NAME, "render_index": RENDER_INDEX, "count": len(manifest_items), "items": manifest_items}
+        assets = [asset for _, _, _, asset in prepared]
+        _commit_injection(assets, cache_dir, target, rendered, get_http_config)
+        shared_cache_warnings = _sync_shared_cache(assets)
+    return {
+        "track_name": TRACK_NAME, "render_index": RENDER_INDEX, "count": len(manifest_items),
+        "items": manifest_items, "shared_cache_warnings": shared_cache_warnings,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:

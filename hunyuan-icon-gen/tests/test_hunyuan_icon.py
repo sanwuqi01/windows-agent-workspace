@@ -1,6 +1,7 @@
 """Tests for v3 compilation, CloudBase caching and Jianying injection."""
+from contextlib import redirect_stderr
 from decimal import Decimal
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import subprocess
@@ -47,17 +48,17 @@ def new_draft(path, duration_us=None, *, source=None):
     return write_json(path, draft)
 
 
-def png_bytes(*, width=512, height=512, color_type=6, pixels=None, compressed=None, interlace=0):
+def png_bytes(*, width=512, height=512, color_type=6, pixels=None, compressed=None, interlace=0, depth=8, palette=None):
     def chunk(kind, payload):
         return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
 
-    header = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, interlace)
+    header = struct.pack(">IIBBBBB", width, height, depth, color_type, 0, 0, interlace)
     if compressed is None:
         channels = 4 if color_type == 6 else 3
         data = pixels if pixels is not None else b"\x00" * ((1 + width * channels) * height)
         compressed = zlib.compress(data)
     mid = len(compressed) // 2
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + (chunk(b"PLTE", palette) if palette else b"")
             + chunk(b"IDAT", compressed[:mid]) + chunk(b"IDAT", compressed[mid:]) + chunk(b"IEND", b""))
 
 
@@ -573,6 +574,15 @@ class PlacementRegressionTests(unittest.TestCase):
                 self.assertEqual(without_items["pacing_summary"]["avoid_total_s"], 1.001)
                 self.assertEqual(without_items["pacing_summary"]["max_recommended"], 2)
 
+    def test_dual_end_rounds_decimal_sum_before_checking_microsecond_overlap(self):
+        placement = brief(11, proposal(start=2))
+        timestamp = Decimal("1.0000004")
+        interval = {"start_s": timestamp, "duration_s": timestamp}
+        for avoid in (interval, {**interval, "end_s": 2}):
+            with self.subTest(avoid=avoid):
+                with self.assertRaisesRegex(ValueError, r"1–2\.000001s 重叠"):
+                    plan_icons.compile_icon_brief(placement, avoid_ranges=[avoid])
+
     def test_direct_v3_inject_rejects_invalid_placements_before_config(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -715,6 +725,36 @@ class PlacementRegressionTests(unittest.TestCase):
             tracks = read_json(draft)["tracks"]
             self.assertEqual(tracks[0]["segments"], segments)
             self.assertEqual(tracks[1]["segments"][0]["target_timerange"], {"start": 6_000_000, "duration": 3_000_000})
+            verified = verify_draft(draft)
+            self.assertTrue(verified["ok"], verified)
+            self.assertEqual(verified["duration_us"], 11_000_000)
+
+    def test_lower_render_index_main_track_wins_over_first_muted_overlay(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            image = root / "icon.png"
+            image.write_bytes(png_bytes())
+            draft = new_draft(root / "draft.json", 11_000_000)
+            data = read_json(draft)
+            data["tracks"][0]["segments"][0]["render_index"] = 5
+            data["tracks"].insert(0, {
+                "name": "手工叠加", "type": "video", "segments": [{
+                    "material_id": "manual", "render_index": 120, "volume": 0,
+                    "target_timerange": {"start": 0, "duration": 5_000_000},
+                }],
+            })
+            data["materials"]["videos"].append({"id": "manual", "path": str(image), "type": "photo"})
+            write_json(draft, data)
+
+            plan = plan_icons.compile_icon_brief(brief(11, proposal(start=6, duration=3)))
+            plan["items"][0].update(source=str(image), already_transparent=True)
+            plan_file = write_json(root / "placements.json", plan)
+            self.assertEqual(cli.main(["inject", str(plan_file), "--draft", str(draft),
+                                       "--cache-dir", str(root / "cache")]), 0)
+            tracks = read_json(draft)["tracks"]
+            self.assertEqual(tracks[:2], data["tracks"])
+            segment, = tracks[2]["segments"]
+            self.assertEqual(segment["target_timerange"], {"start": 6_000_000, "duration": 3_000_000})
             verified = verify_draft(draft)
             self.assertTrue(verified["ok"], verified)
             self.assertEqual(verified["duration_us"], 11_000_000)
@@ -952,6 +992,54 @@ class CacheRegressionTests(unittest.TestCase):
                     plan = {"schema_version": 3, "items": [proposal(source=str(source), prompt="测试原图")]}
                     result = icon_track.inject_icon_track(draft, plan, cache_dir=cache)
                     remove_bg.validate_rgba_png(Path(result["items"][0]["alpha_png"]))
+
+    def test_source_png_scanlines_are_checked_before_ffmpeg_by_inject_and_alpha(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            draft = new_draft(root / "draft.json", 11_000_000)
+            original = draft.read_bytes()
+            rgb_row = b"\0" * (1 + 32 * 3)
+            rgb = rgb_row * 24
+            compressed = zlib.compress(rgb)
+            output, cache = root / "alpha.png", root / "cache"
+            bad_streams = {
+                "truncated deflate": compressed[:len(compressed) // 2],
+                "missing checksum": compressed[:-1],
+                "trailing data": compressed + b"extra",
+                "short scanline data": zlib.compress(rgb[:-1]),
+                "invalid filter": zlib.compress(rgb_row * 23 + b"\5" + rgb_row[1:]),
+            }
+            for suffix in (".png", ".dat"):
+                source = root / f"raw{suffix}"
+                plan = {"schema_version": 3, "items": [proposal(source=str(source))]}
+                plan_file = write_json(root / "placements.json", plan)
+                for failure, stream in bad_streams.items():
+                    with self.subTest(suffix=suffix, failure=failure), patch.object(remove_bg.subprocess, "run") as ffmpeg:
+                        source.write_bytes(png_bytes(width=32, height=24, color_type=2, compressed=stream))
+                        error = r"无效源 PNG.*(?:IDAT .*扫描线长度|扫描线滤波类型)"
+                        with self.assertRaisesRegex(ValueError, error):
+                            cli.main(["inject", str(plan_file), "--draft", str(draft), "--cache-dir", str(cache)])
+                        with self.assertRaisesRegex(ValueError, error):
+                            cli.main(["alpha", str(source), str(output)])
+                        ffmpeg.assert_not_called()
+                        self.assertEqual(draft.read_bytes(), original)
+                        self.assertFalse(output.exists())
+                        self.assertEqual(list(cache.iterdir()), [])
+
+            # Exercise real FFmpeg with packed grayscale, Adam7 palette, and 16-bit grayscale with alpha.
+            # A 3×3 Adam7 image has six scanlines across its nonempty passes.
+            for name, valid in {
+                "rgb.dat": png_bytes(width=32, height=24, color_type=2, pixels=rgb),
+                "gray.png": png_bytes(width=9, height=3, color_type=0, depth=1, pixels=b"\0" * 9),
+                "palette.png": png_bytes(width=3, height=3, color_type=3, depth=2, interlace=1,
+                                         palette=b"\0\0\0", pixels=b"\0" * 12),
+                "gray_alpha.png": png_bytes(width=3, height=2, color_type=4, depth=16, pixels=b"\0" * 26),
+            }.items():
+                with self.subTest(name=name):
+                    source = root / name
+                    source.write_bytes(valid)
+                    self.assertEqual(cli.main(["alpha", str(source), str(output)]), 0)
+                    remove_bg.validate_rgba_png(output)
 
     def test_asset_paths_reject_symlink_ancestors_before_ffmpeg_or_http(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1193,6 +1281,66 @@ class CacheRegressionTests(unittest.TestCase):
                     self.assertEqual({path.name: path.read_bytes() for path in shared.iterdir()},
                                      {existing.name: png_bytes()})
                     self.assertEqual(set(local.iterdir()), {plan_cache_file(local, plan, i) for i in range(local_count)})
+
+    def test_shared_replace_failure_warns_after_commit_and_retry_backfills_without_http(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            raw, draft = root / "raw.png", new_draft(root / "draft.json", 30_000_000)
+            render_test_icon(raw)
+            original = draft.read_bytes()
+            plan = plan_icons.compile_icon_brief(brief(30, proposal("first"), proposal("second", 15)))
+            plan_file = write_json(root / "placements.json", plan)
+            config = write_json(root / "config.json", {"endpoint": ENDPOINT, "token": TEST_TOKEN})
+            local, shared = root / "local", root / "shared"
+            first, second = (plan_cache_file(shared, plan, i) for i in range(2))
+            args = ["inject", str(plan_file), "--draft", str(draft), "--cache-dir", str(local),
+                    "--shared-cache", str(shared), "--auto-generate", "--config", str(config)]
+            real_replace, real_inject = icon_track.os.replace, icon_track.inject_icon_track
+            results = []
+
+            def replace(source, destination):
+                if destination == second:
+                    self.assertNotEqual(draft.read_bytes(), original)
+                    raise OSError("second shared replace failed")
+                return real_replace(source, destination)
+
+            def inject(*args, **kwargs):
+                result = real_inject(*args, **kwargs)
+                results.append(result)
+                return result
+
+            calls, stderr = [], StringIO()
+            with mock_cloudbase(raw, calls) as transport, patch.dict(icon_track.os.environ, EMPTY_HTTP_ENV), patch.object(
+                icon_track, "inject_icon_track", side_effect=inject,
+            ):
+                with patch.object(icon_track.os, "replace", side_effect=replace), redirect_stderr(stderr):
+                    self.assertEqual(cli.main(args), 0)
+                self.assertEqual(transport.call_count, 4)
+                self.assertEqual([call["conceptId"] for call in calls], ["first", "second"])
+                warning, = results[-1]["shared_cache_warnings"]
+                for detail in ("草稿已提交", str(second), "未同步完成", "second shared replace failed", "重试补齐"):
+                    self.assertIn(detail, warning)
+                self.assertIn(warning, stderr.getvalue())
+                self.assertEqual(results[-1]["count"], 2)
+                self.assertEqual(set(shared.iterdir()), {first})
+                self.assertEqual({path.name for path in local.iterdir()}, {first.name, second.name})
+                verified = verify_draft(draft)
+                self.assertTrue(verified["ok"], verified)
+
+                transport.reset_mock()
+                with patch.object(icon_track, "load_http_config", side_effect=AssertionError("cache hit loaded config")):
+                    for damaged in (False, True):
+                        with self.subTest(damaged=damaged):
+                            if damaged:
+                                second.write_bytes(b"corrupt")
+                            self.assertEqual(cli.main(args), 0)
+                            self.assertEqual(results[-1]["shared_cache_warnings"], [])
+                            self.assertEqual(set(shared.iterdir()), {first, second})
+                            for path in (first, second):
+                                self.assertEqual(path.read_bytes(), (local / path.name).read_bytes())
+                            verified = verify_draft(draft)
+                            self.assertTrue(verified["ok"], verified)
+                transport.assert_not_called()
 
     def test_standalone_alpha_keeps_existing_output_on_ffmpeg_or_validation_failure(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -22,6 +22,7 @@ from plan_icons import assert_external_path, publish_external_file
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 PNG_BIT_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
+PNG_CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
 ADAM7_PASSES = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
                 (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
 
@@ -44,9 +45,9 @@ def _assert_no_symlink_path(path: Path) -> None:
             raise ValueError(f"图标路径的父路径必须是目录：{part}")
 
 
-def _read_png_chunks(
+def _validate_png(
     path: Path, invalid: Callable[[str], ValueError], expected_size: tuple[int, int] | None = None,
-) -> tuple[int, int, int, bytearray]:
+) -> None:
     if not path.is_file():
         raise invalid("必须是普通文件")
     data = path.read_bytes()
@@ -83,8 +84,7 @@ def _read_png_chunks(
         elif kind == b"IDAT":
             if idat_ended or (color == 3 and not seen_palette):
                 raise invalid("IDAT 不连续或索引色缺少 PLTE")
-            if expected_size is not None:
-                compressed.extend(payload)
+            compressed.extend(payload)
             seen_idat = True
         elif kind == b"IEND":
             if length or not seen_idat or end + 4 != len(data):
@@ -102,28 +102,20 @@ def _read_png_chunks(
         offset = end + 4
     else:
         raise invalid("缺少 IEND")
-    return width, height, interlace, compressed
 
-
-def validate_rgba_png(path: Path, expected_size: tuple[int, int] = (512, 512)) -> None:
-    """Validate a regular RGBA PNG through its last scanline, including Adam7."""
-    def invalid(reason: str) -> ValueError:
-        return ValueError(f"无效 RGBA PNG：{path}（{reason}）")
-
-    _assert_no_symlink_path(path)
-    width, height, interlace, compressed = _read_png_chunks(path, invalid, expected_size)
+    bits_per_pixel = PNG_CHANNELS[color] * depth
     passes = ADAM7_PASSES if interlace else ((0, 0, 1, 1),)
     scan_layout = []
     for x, y, dx, dy in passes:
         columns = len(range(x, width, dx))
         rows = len(range(y, height, dy))
         if columns and rows:
-            scan_layout.append((1 + columns * 4, rows))
+            scan_layout.append((1 + (columns * bits_per_pixel + 7) // 8, rows))
 
     expected_length = sum(stride * rows for stride, rows in scan_layout)
     decoder = zlib.decompressobj()
     try:
-        scanlines = decoder.decompress(compressed, expected_length + 1)
+        scanlines = decoder.decompress(compressed, min(expected_length + 1, sys.maxsize))
     except zlib.error as exc:
         raise invalid(f"IDAT 解压失败：{exc}") from exc
     if (not decoder.eof or decoder.unused_data or decoder.unconsumed_tail
@@ -135,6 +127,12 @@ def validate_rgba_png(path: Path, expected_size: tuple[int, int] = (512, 512)) -
         if any(scanlines[index] > 4 for index in range(offset, end, stride)):
             raise invalid("扫描线滤波类型无效")
         offset = end
+
+
+def validate_rgba_png(path: Path, expected_size: tuple[int, int] = (512, 512)) -> None:
+    """Validate a regular RGBA PNG through its last scanline, including Adam7."""
+    _assert_no_symlink_path(path)
+    _validate_png(path, lambda reason: ValueError(f"无效 RGBA PNG：{path}（{reason}）"), expected_size)
 
 
 def find_ffmpeg() -> str:
@@ -170,7 +168,7 @@ def key_icon_to_transparent_png(
     with input_path.open("rb") as source:
         signature = source.read(len(PNG_SIGNATURE))
     if input_path.suffix.lower() == ".png" or signature == PNG_SIGNATURE:
-        _read_png_chunks(input_path, lambda reason: ValueError(f"无效源 PNG：{input_path}（{reason}）"))
+        _validate_png(input_path, lambda reason: ValueError(f"无效源 PNG：{input_path}（{reason}）"))
     key_hex = "0x000000" if bg == "black" else "0xFFFFFF"
     output_path.parent.mkdir(parents=True, exist_ok=True)
     vf = (

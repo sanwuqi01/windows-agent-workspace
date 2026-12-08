@@ -50,7 +50,7 @@ hunyuan-icon-gen\run.cmd inject "<本期工作目录>\icon_placements.json" --ca
 
 两级缓存都按小写 `concept_id` 和视觉指纹命中，文件名为 `<concept_id_lower>_<fingerprint>_alpha.png`。`fingerprint` 取规范化风格、模型、提示词、去背底色 `key_bg` 及显式来源（如有）的 SHA-256 前 16 位。先查当期，再查共享，命中共享时原子复制到当期供剪映使用。默认黑底且无提示词的旧调用可继续读取当期预置的 `<concept_id>_alpha.png`，显式 `source` 也只使用当期缓存。
 
-缓存和上轨图片必须通过 512×512、8-bit RGBA PNG 的完整性校验，支持 Adam7 交错。图像和缓存路径的文件及父目录均检查软链接。PNG 原图先检查区块与 CRC，再交给 FFmpeg。损坏缓存可在启用 `--auto-generate` 时重新生成。整份计划通过预检后，实际需要生图时才读取 HTTP 配置。整批图标在临时目录内完成下载、去背与校验后，先原子发布当期缓存文件，再原子替换草稿。草稿写入成功后才发布本批新生成的共享缓存文件。
+缓存和上轨图片必须通过 512×512、8-bit RGBA PNG 的完整性校验，支持 Adam7 交错。图像和缓存路径的文件及父目录均检查软链接。PNG 原图在交给 FFmpeg 前检查区块、CRC、IDAT 压缩流及符合原图规格的扫描线。损坏缓存可在启用 `--auto-generate` 时重新生成。整份计划通过预检后，实际需要生图时才读取 HTTP 配置。整批图标在临时目录内完成下载、去背与校验后，先原子发布当期缓存文件，再原子替换草稿。草稿提交后，从当期缓存同步缺失或损坏的共享条目。同步失败时命令仍成功，返回 `shared_cache_warnings[]` 并向 stderr 输出警告，使用相同参数可重试补齐。
 
 CloudBase 云函数使用 `X-Icon-Token` 鉴权，服务端读取 `ICON_API_TOKEN`。Win 11 通过环境变量 `CLOUDBASE_ICON_URL` / `CLOUDBASE_ICON_TOKEN` 或仓库外的 `%USERPROFILE%\.dsh\hunyuan_icon.json` 提供触发地址和口令。云端资产放在 `kinetic-icons/frosted_3d/`，沿用模型默认水印。提案、落点、缓存、草稿和凭据放在外部工作目录。路径守卫将 `EXCLUDED_RUNTIME_TOP_DIRS` 中的运行目录视作外部目录，拒绝写入代码目录。
 
