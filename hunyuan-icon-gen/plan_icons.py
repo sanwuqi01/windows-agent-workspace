@@ -130,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("output_json", nargs="?", type=Path, help="可选：输出 icon_plan.json 路径（省略或用 '-' 则仅输出到 stdout，本机零落盘）")
     parser.add_argument("--max", type=int, default=4, dest="max_icons", help="最多规划概念数（默认 4）")
     parser.add_argument("--seed", type=int, default=20261207, help="固定随机种子以保证风格复现")
-    parser.add_argument("--style", choices=("fine_line", "frosted_3d", "minimal_flat"), default=None, help="指定风格预设")
+    parser.add_argument("--style", choices=("frosted_3d",), default=None, help="已锁定唯一风格 frosted_3d")
     parser.add_argument("--ab-test", action="store_true", help="对同一概念同时输出全部3套风格用于对比测试")
     args = parser.parse_args(argv)
 

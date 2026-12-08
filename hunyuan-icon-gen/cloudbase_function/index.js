@@ -1,8 +1,8 @@
-// CloudBase 云函数：generateIcon（腾讯混元 hy-image-v3.5-preview）
-// 严格遵循 2026-12-07 Muse 调研的成长计划 10 万张赠送额度规范：
-// - 仅由小程序 wx.cloud.callFunction 或 CloudBase 控制台触发（扣赠送额度，不产生按量计费）
-// - 模型固定 hy-image-v3.5-preview，provider 固定 cloudbase
-// - 临时 URL 仅 12 小时有效，默认立刻下载并转存云存储返回永久 fileID
+// CloudBase 云函数：generateImage（腾讯混元 hy-image-v3.5-preview · 锁定 frosted_3d）
+// 建议由小程序「开发版/体验版」（仅管理员可见，不上架正式版）或 CloudBase 控制台触发：
+// - 100% 合规走成长计划 10 万张赠送额度，不触发线上小程序审核风险
+// - 12 小时过期前自动下载并转存云存储 `kinetic-icons/frosted_3d/`
+// - 同时返回永久 fileID 与下载 URL，便于 Win 11 零凭据按需拉取至当期外部缓存目录
 const https = require('https');
 const cloud = require('wx-server-sdk');
 
@@ -35,7 +35,8 @@ exports.main = async (event) => {
   }
   const size = ALLOWED_SIZES.includes(event.size) ? event.size : '1024x1024';
   const seed = Number.isInteger(event.seed) ? event.seed : undefined;
-  const saveToStorage = event.save !== false;
+  const conceptId = String(event.conceptId || event.iconId || `icon_${Date.now()}`)
+    .replace(/[^a-zA-Z0-9_-]/g, '');
 
   const imageModel = cloud.ai().createImageModel('cloudbase');
   const payload = {
@@ -47,19 +48,26 @@ exports.main = async (event) => {
 
   const res = await imageModel.generateImage(payload);
   const image = res.choices[0].delta.image;
-
-  if (!saveToStorage) {
-    return { url: image.url, width: image.width, height: image.height };
-  }
-
   const buf = await downloadImage(image.url);
-  const iconId = String(event.iconId || `icon-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '');
+
+  const cloudPath = `kinetic-icons/frosted_3d/${conceptId}_${Date.now()}.jpg`;
   const uploadRes = await cloud.uploadFile({
-    cloudPath: `kinetic-icons/${iconId}_${Date.now()}.png`,
+    cloudPath,
     fileContent: buf,
   });
+
+  let tempFileURL = '';
+  try {
+    const urlRes = await cloud.getTempFileURL({ fileList: [uploadRes.fileID] });
+    tempFileURL = urlRes.fileList?.[0]?.tempFileURL || '';
+  } catch {}
+
   return {
+    conceptId,
+    style: 'frosted_3d',
     fileID: uploadRes.fileID,
+    cloudPath,
+    tempFileURL,
     width: image.width,
     height: image.height,
   };

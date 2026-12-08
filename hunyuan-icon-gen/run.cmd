@@ -5,8 +5,9 @@ set "PYTHONUTF8=1"
 set "PYTHON=%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
 if not exist "%PYTHON%" set "PYTHON=python"
 REM Usage:
-REM   hunyuan-icon-gen\run.cmd plan "<script_or_srt_or_beats>" "<out_icon_plan.json>" [--max 4]
-REM   hunyuan-icon-gen\run.cmd alpha "<raw_icon.jpg>" "<transparent_icon.png>" [--bg black]
+REM   hunyuan-icon-gen\run.cmd plan   "<script_or_srt_or_beats>" [out.json|-] [--max 4]
+REM   hunyuan-icon-gen\run.cmd alpha  "<raw_icon.jpg>" "<transparent_icon.png>" [--bg black]
+REM   hunyuan-icon-gen\run.cmd inject "<placements.json>" --cache-dir "<work>\icons_cache" --draft "<draft_content.json>"
 if /I "%~1"=="plan" (
   shift
   "%PYTHON%" "%~dp0plan_icons.py" %*
@@ -17,5 +18,10 @@ if /I "%~1"=="alpha" (
   "%PYTHON%" "%~dp0remove_bg.py" %*
   exit /b %errorlevel%
 )
-echo Usage: run.cmd plan ^<input^> ^<out.json^> ^| alpha ^<raw_img^> ^<out_rgba.png^>
+if /I "%~1"=="inject" (
+  shift
+  "%PYTHON%" "%~dp0icon_track.py" %*
+  exit /b %errorlevel%
+)
+echo Usage: run.cmd plan^|alpha^|inject ...
 exit /b 1
