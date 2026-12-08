@@ -47,11 +47,11 @@ def new_draft(path, duration_us=None, *, source=None):
     return write_json(path, draft)
 
 
-def png_bytes(*, width=512, height=512, color_type=6, pixels=None, compressed=None):
+def png_bytes(*, width=512, height=512, color_type=6, pixels=None, compressed=None, interlace=0):
     def chunk(kind, payload):
         return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
 
-    header = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+    header = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, interlace)
     if compressed is None:
         channels = 4 if color_type == 6 else 3
         data = pixels if pixels is not None else b"\x00" * ((1 + width * channels) * height)
@@ -63,7 +63,9 @@ def png_bytes(*, width=512, height=512, color_type=6, pixels=None, compressed=No
 
 def plan_cache_file(directory, plan, index=0):
     item = plan["items"][index]
-    name = icon_track._alpha_filename(item["concept_id"], plan["style_id"], plan["model"], item["prompt"])
+    name = icon_track._alpha_filename(
+        item["concept_id"], plan["style_id"], plan["model"], item["prompt"], key_bg=item.get("key_bg", "black"),
+    )
     return directory / name
 
 
@@ -234,7 +236,7 @@ class HunyuanIconTests(unittest.TestCase):
                 self.assertEqual(len(calls), 2)
                 materials = read_json(draft)["materials"]["videos"]
                 cached_png = Path(materials[0]["path"])
-                self.assertRegex(cached_png.name, r"^auto_pill_[0-9a-f]{12}_alpha\.png$")
+                self.assertRegex(cached_png.name, r"^auto_pill_[0-9a-f]{16}_alpha\.png$")
                 remove_bg.validate_rgba_png(cached_png)
                 self.assertEqual(read_json(draft)["tracks"][0]["name"], "图标叠加")
 
@@ -548,14 +550,28 @@ class PlacementRegressionTests(unittest.TestCase):
         ):
             for end, duration in (
                 (2, 9), (2, True), (2, -1), (2, 0), (2, Decimal("NaN")), (2, Decimal("Infinity")),
-                (True, 1), (Decimal("Infinity"), 1), (1, 1), (2, Decimal("1.0010000000000001")),
+                (True, 1), (Decimal("Infinity"), 1), (1, 1), (2, Decimal("1.0010006")),
             ):
                 data = {container: [{"start_s": 1, "end_s": end, "duration_s": duration}]}
                 with self.subTest(argument=argument, end=end, duration=duration):
                     with self.assertRaisesRegex(ValueError, rf"{label}\[1\].*end_s=.*start_s \+ duration_s="):
                         plan_icons.compile_icon_brief(brief(12), **{argument: data})
-            data = {container: [{"start_s": 1, "end_s": 2, "duration_s": Decimal("1.001")}]}
+            data = {container: [{"start_s": 1, "end_s": 2, "duration_s": Decimal("1.0010000000000001")}]}
             self.assertEqual(plan_icons.compile_icon_brief(brief(12), **{argument: data})["items"], [])
+
+    def test_dual_end_uses_later_endpoint_for_avoidance_density_and_kinetic(self):
+        data = brief(21.0005, proposal(start=2.0005))
+        for end, length in ((2, 1.001), (2.001, 1)):
+            with self.subTest(end=end, length=length):
+                timed = [{"id": "beat_1", "start_s": 1, "end_s": end, "duration_s": length}]
+                with self.assertRaisesRegex(ValueError, r"1–2\.001s 重叠"):
+                    plan_icons.compile_icon_brief(data, avoid_ranges={"shots": timed})
+                with_kinetic = plan_icons.compile_icon_brief(data, kinetic_manifest={"clips": timed})
+                self.assertRegex(with_kinetic["warnings"][-1], r"beat_1（1–2\.001s）同屏重叠")
+                without_items = plan_icons.compile_icon_brief(brief(21.0005), avoid_ranges=timed)
+                self.assertEqual(without_items["avoid_ranges"], [{"start_s": 1, "end_s": 2.001}])
+                self.assertEqual(without_items["pacing_summary"]["avoid_total_s"], 1.001)
+                self.assertEqual(without_items["pacing_summary"]["max_recommended"], 2)
 
     def test_direct_v3_inject_rejects_invalid_placements_before_config(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -601,6 +617,41 @@ class PlacementRegressionTests(unittest.TestCase):
                 http.assert_not_called()
             self.assertEqual(draft.read_bytes(), original)
 
+    def test_direct_v3_inject_recomputes_density_before_using_summary(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            draft = new_draft(root / "draft.json", 19_900_000)
+            three = [proposal(str(i), start, 2.5, prompt="测试图标") for i, start in enumerate((0, 8.5, 17))]
+            for duration, cases in (
+                (19_900_000, [
+                    (three, {}, "实际 3 个，推荐上限 2"),
+                    (three, {"pacing_summary": {"duration_s": 19.9, "max_recommended": 8}},
+                     r"max_recommended 8 超过推荐上限 2"),
+                    (three[:1], {"pacing_summary": {"duration_s": 50, "max_recommended": 3}},
+                     r"max_recommended 3 超过推荐上限 2"),
+                ]),
+                (30_000_000, [
+                    (three, {"avoid_ranges": [{"start_s": 19.5, "end_s": 35},
+                                              {"start_s": 22, "end_s": 28}]}, "实际 3 个，推荐上限 2"),
+                ]),
+            ):
+                new_draft(draft, duration)
+                data = read_json(draft)
+                data["duration"] = 60_000_000  # The top-level declaration cannot expand the main track.
+                write_json(draft, data)
+                original = draft.read_bytes()
+                with patch.object(icon_track, "load_http_config") as config, patch.object(icon_track, "_call_cloudbase_http") as http:
+                    for items, fields, error in cases:
+                        with self.subTest(duration=duration, fields=fields):
+                            plan = write_json(root / "placements.json", {"schema_version": 3, "items": items, **fields})
+                            with self.assertRaisesRegex(ValueError, error):
+                                cli.main(["inject", str(plan), "--draft", str(draft), "--cache-dir", str(root / "cache"),
+                                          "--auto-generate"])
+                    config.assert_not_called()
+                    http.assert_not_called()
+                self.assertEqual(draft.read_bytes(), original)
+                self.assertFalse((root / "cache").exists())
+
     def test_compile_and_inject_share_endpoints_and_verify_draft(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -610,7 +661,7 @@ class PlacementRegressionTests(unittest.TestCase):
             first = proposal("a", Decimal("0.0000006"), Decimal("2.5000006"))
             second = proposal("b", Decimal("2.5000012"), 2.5)
             tail = proposal("tail", Decimal("7.55"), 3.5)
-            plan = plan_icons.compile_icon_brief(brief(20, second, first, tail), min_gap_s=0)
+            plan = plan_icons.compile_icon_brief(brief(11, second, first), min_gap_s=0)
             self.assertEqual(plan["items"][0]["start_s"], 0.000001)
             self.assertEqual(plan["items"][0]["duration_s"], 2.5)
             for item in plan["items"]:
@@ -620,11 +671,18 @@ class PlacementRegressionTests(unittest.TestCase):
             result = read_json(draft)
             self.assertEqual([segment["target_timerange"] for segment in result["tracks"][1]["segments"]], [
                 {"start": 1, "duration": 2_500_000}, {"start": 2_500_001, "duration": 2_500_000},
-                {"start": 7_550_000, "duration": 3_450_000},
             ])
             verification = verify_draft(draft)
             self.assertTrue(verification["ok"], verification)
             self.assertEqual(verification["duration_us"], 11_000_000)
+            tail_plan = plan_icons.compile_icon_brief(brief(11, tail))
+            tail_plan["items"][0].update(source=str(image), already_transparent=True)
+            cli.main(["inject", str(write_json(plan_file, tail_plan)), "--draft", str(draft),
+                      "--cache-dir", str(root / "cache")])
+            self.assertEqual(read_json(draft)["tracks"][1]["segments"][0]["target_timerange"],
+                             {"start": 7_550_000, "duration": 3_450_000})
+            verification = verify_draft(draft)
+            self.assertTrue(verification["ok"], verification)
 
             # An actual one-microsecond overlap with a compiled avoid range is rejected.
             with self.assertRaisesRegex(ValueError, "2.5–3s 重叠"):
@@ -634,6 +692,32 @@ class PlacementRegressionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "重叠"):
                 icon_track.inject_icon_track(draft, plan, cache_dir=root / "cache")
             self.assertEqual(draft.read_bytes(), before)
+
+    def test_main_video_timeline_includes_trailing_photo_and_verifies(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            image = root / "still.png"
+            image.write_bytes(png_bytes())
+            draft = new_draft(root / "draft.json", 11_000_000, source=image)
+            data = read_json(draft)
+            segments = data["tracks"][0]["segments"]
+            segments[0]["target_timerange"]["duration"] = 8_000_000
+            segments.append({"material_id": "still", "render_index": 0,
+                             "target_timerange": {"start": 8_000_000, "duration": 3_000_000}})
+            data["materials"]["videos"].append({"id": "still", "path": str(image), "type": "photo"})
+            write_json(draft, data)
+
+            plan = plan_icons.compile_icon_brief(brief(11, proposal(start=6, duration=3)))
+            plan["items"][0].update(source=str(image), already_transparent=True)
+            plan_file = write_json(root / "placements.json", plan)
+            self.assertEqual(cli.main(["inject", str(plan_file), "--draft", str(draft),
+                                       "--cache-dir", str(root / "cache")]), 0)
+            tracks = read_json(draft)["tracks"]
+            self.assertEqual(tracks[0]["segments"], segments)
+            self.assertEqual(tracks[1]["segments"][0]["target_timerange"], {"start": 6_000_000, "duration": 3_000_000})
+            verified = verify_draft(draft)
+            self.assertTrue(verified["ok"], verified)
+            self.assertEqual(verified["duration_us"], 11_000_000)
 
     def test_decimal_json_and_cli_keep_original_numeric_boundaries(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -752,6 +836,26 @@ class DraftProtectionTests(unittest.TestCase):
 
 
 class CacheRegressionTests(unittest.TestCase):
+    def test_validate_adam7_rgba_checks_all_pass_lengths_and_filters(self):
+        # Exact column/row counts for each pass in a 512×512 Adam7 image.
+        shapes = ((64, 64), (64, 64), (128, 64), (128, 128), (256, 128), (256, 256), (512, 256))
+        passes = [bytearray((b"\0" + b"\xff\xf5\x89\xff" * columns) * rows) for columns, rows in shapes]
+        pixels = b"".join(passes)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "adam7.png"
+            path.write_bytes(png_bytes(interlace=1, pixels=pixels))
+            remove_bg.validate_rgba_png(path)
+            for index, pass_data in enumerate(passes):
+                with self.subTest(pass_index=index):
+                    pass_data[0] = 5
+                    path.write_bytes(png_bytes(interlace=1, pixels=b"".join(passes)))
+                    with self.assertRaisesRegex(ValueError, "滤波类型无效"):
+                        remove_bg.validate_rgba_png(path)
+                    pass_data[0] = 0
+            path.write_bytes(png_bytes(interlace=1, pixels=pixels[:-1]))
+            with self.assertRaisesRegex(ValueError, "扫描线长度不符"):
+                remove_bg.validate_rgba_png(path)
+
     def test_validate_png_checks_structure_crc_deflate_dimensions_and_filters(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -816,6 +920,74 @@ class CacheRegressionTests(unittest.TestCase):
                 icon_track.inject_icon_track(draft, plan, cache_dir=root / "cache")
             self.assertEqual(draft.read_bytes(), original)
 
+    def test_source_png_crc_is_checked_before_ffmpeg_by_suffix_or_signature(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            draft = new_draft(root / "draft.json", 11_000_000)
+            original = draft.read_bytes()
+            good = png_bytes(width=32, height=48, color_type=2)
+            corrupt = bytearray(good)
+            first_idat_length, = struct.unpack_from(">I", corrupt, 33)
+            corrupt[33 + 8 + first_idat_length] ^= 1  # Leave the compressed pixels intact.
+            cache = root / "cache"
+            for name, image, error in (("raw.PNG", corrupt, "IDAT.*CRC32"),
+                                       ("raw.bin", corrupt, "IDAT.*CRC32"),
+                                       ("short.png", good[:-1], "截断"),
+                                       ("fake.PNG", b"not a PNG", "签名错误")):
+                with self.subTest(name=name), patch.object(remove_bg.subprocess, "run") as ffmpeg:
+                    source = root / name
+                    source.write_bytes(image)
+                    plan = {"schema_version": 3, "items": [proposal(source=str(source))]}
+                    with self.assertRaisesRegex(ValueError, error):
+                        icon_track.inject_icon_track(draft, plan, cache_dir=cache)
+                    ffmpeg.assert_not_called()
+                    self.assertEqual(draft.read_bytes(), original)
+                    self.assertEqual(list(cache.iterdir()), [])
+
+            rgb, jpg = root / "rgb.png", root / "photo.jpg"
+            rgb.write_bytes(good)
+            render_test_icon(jpg)
+            for source in (rgb, jpg):
+                with self.subTest(source=source):
+                    plan = {"schema_version": 3, "items": [proposal(source=str(source), prompt="测试原图")]}
+                    result = icon_track.inject_icon_track(draft, plan, cache_dir=cache)
+                    remove_bg.validate_rgba_png(Path(result["items"][0]["alpha_png"]))
+
+    def test_asset_paths_reject_symlink_ancestors_before_ffmpeg_or_http(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            actual, linked = root / "actual", root / "linked"
+            actual.mkdir()
+            linked.symlink_to(actual, target_is_directory=True)
+            image = actual / "image.png"
+            image.write_bytes(png_bytes())
+            file_link = root / "file-link.png"
+            file_link.symlink_to(image)
+            draft = new_draft(root / "draft.json", 11_000_000)
+            original = draft.read_bytes()
+            cache = root / "cache"
+            legacy = write_json(root / "plan.json", {"icons": [{"concept_id": "heart"}]})
+            with patch.object(remove_bg.subprocess, "run") as ffmpeg, patch.object(icon_track, "load_http_config") as config:
+                for source in (linked / "image.png", file_link):
+                    for transparent in (True, False):
+                        with self.subTest(source=source, already_transparent=transparent):
+                            item = proposal(source=str(source), already_transparent=transparent)
+                            with self.assertRaisesRegex(ValueError, "符号链接"):
+                                icon_track.inject_icon_track(draft, {"schema_version": 3, "items": [item]}, cache_dir=cache)
+                for source, output in ((linked / "image.png", root / "alpha.png"), (image, linked / "alpha.png")):
+                    with self.subTest(source=source, output=output), self.assertRaisesRegex(ValueError, "符号链接"):
+                        cli.main(["alpha", str(source), str(output)])
+                plan = plan_icons.compile_icon_brief(brief(11, proposal()))
+                for local, shared in ((linked / "cache", None), (cache, linked / "shared")):
+                    with self.subTest(local=local, shared=shared), self.assertRaisesRegex(ValueError, "符号链接"):
+                        icon_track.inject_icon_track(draft, plan, cache_dir=local, shared_cache=shared, get_http_config=config)
+                with self.assertRaisesRegex(ValueError, "符号链接"):
+                    cli.main(["generate", str(legacy), "--cache-dir", str(linked / "cache")])
+                ffmpeg.assert_not_called()
+                config.assert_not_called()
+            self.assertEqual(draft.read_bytes(), original)
+            self.assertEqual(list(actual.iterdir()), [image])
+
     def test_visual_fingerprint_prevents_local_and_shared_mixups_and_folds_case(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -835,7 +1007,7 @@ class CacheRegressionTests(unittest.TestCase):
             self.assertEqual([call["prompt"] for call in calls], [red["items"][0]["prompt"], blue["items"][0]["prompt"]])
             self.assertNotEqual(plan_cache_file(cache, red), plan_cache_file(cache, blue))
             self.assertNotEqual(plan_cache_file(cache, red).read_bytes(), plan_cache_file(cache, blue).read_bytes())
-            self.assertRegex(plan_cache_file(cache, red).name, r"^heart_[0-9a-f]{12}_alpha\.png$")
+            self.assertRegex(plan_cache_file(cache, red).name, r"^heart_[0-9a-f]{16}_alpha\.png$")
             second_cache = root / "episode2"
             with patch.object(icon_track, "load_http_config") as config, patch.object(icon_track, "_call_cloudbase_http") as http:
                 icon_track.inject_icon_track(draft, uppercase, cache_dir=second_cache, shared_cache=shared,
@@ -843,6 +1015,36 @@ class CacheRegressionTests(unittest.TestCase):
                 config.assert_not_called()
                 http.assert_not_called()
             self.assertEqual(plan_cache_file(second_cache, uppercase).read_bytes(), plan_cache_file(shared, red).read_bytes())
+
+    def test_key_background_separates_local_and_shared_cache_entries(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            raw = root / "raw.png"
+            render_test_icon(raw)
+            draft = new_draft(root / "draft.json", 15_000_000)
+            local, shared = root / "local", root / "shared"
+            plan = plan_icons.compile_icon_brief(brief(15, proposal("heart")))
+            calls, paths = [], {}
+            for background in ("black", "white", "black"):
+                plan["items"][0]["key_bg"] = background
+                with mock_cloudbase(raw, calls):
+                    result = icon_track.inject_icon_track(draft, plan, cache_dir=local, shared_cache=shared,
+                                                          http_config=(ENDPOINT, TEST_TOKEN))
+                path = plan_cache_file(local, plan)
+                self.assertEqual(result["items"][0]["alpha_png"], str(path))
+                self.assertEqual(path.read_bytes(), (shared / path.name).read_bytes())
+                paths[background] = path
+            self.assertEqual(len(calls), 2)
+            self.assertNotEqual(paths["black"], paths["white"])
+            self.assertNotEqual(paths["black"].read_bytes(), paths["white"].read_bytes())
+
+            second_cache = root / "episode2"
+            with patch.object(icon_track, "load_http_config") as config:
+                for background in ("white", "black"):
+                    plan["items"][0]["key_bg"] = background
+                    icon_track.inject_icon_track(draft, plan, cache_dir=second_cache, shared_cache=shared, get_http_config=config)
+                    self.assertEqual(plan_cache_file(second_cache, plan).read_bytes(), paths[background].read_bytes())
+                config.assert_not_called()
 
     def test_legacy_generate_accepts_only_valid_promptless_preseed_and_is_lazy(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -939,6 +1141,58 @@ class CacheRegressionTests(unittest.TestCase):
             self.assertEqual(list(local.iterdir()), [])
             self.assertFalse(shared.exists())
             self.assertEqual(draft.read_bytes(), original)
+
+    def test_second_item_and_draft_failures_preserve_existing_shared_cache(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            raw = root / "raw.png"
+            render_test_icon(raw)
+            plan = plan_icons.compile_icon_brief(brief(30, proposal("first"), proposal("second", 15)))
+            real_key, real_replace = icon_track.key_icon_to_transparent_png, icon_track.os.replace
+            for failure, local_count in (("GET", 0), ("FFmpeg", 0), ("cache replace", 1), ("draft replace", 2)):
+                with self.subTest(failure=failure), tempfile.TemporaryDirectory(dir=root) as episode:
+                    work = Path(episode)
+                    draft = new_draft(work / "draft.json", 30_000_000)
+                    original = draft.read_bytes()
+                    local, shared = work / "local", work / "shared"
+                    shared.mkdir()
+                    existing = shared / "existing_alpha.png"
+                    existing.write_bytes(png_bytes())
+                    second = plan_cache_file(local, plan, index=1)
+                    calls = []
+
+                    def key(input_path, output_path, **kwargs):
+                        if failure == "FFmpeg" and calls[-1]["conceptId"] == "second":
+                            output_path.write_bytes(b"partial PNG")
+                            raise OSError("FFmpeg failed")
+                        return real_key(input_path, output_path, **kwargs)
+
+                    def replace(source, destination):
+                        if (failure == "cache replace" and destination == second
+                                or failure == "draft replace" and destination == draft):
+                            raise OSError(f"{failure} failed")
+                        return real_replace(source, destination)
+
+                    with mock_cloudbase(raw, calls) as transport, patch.object(
+                        icon_track, "key_icon_to_transparent_png", side_effect=key,
+                    ), patch.object(icon_track.os, "replace", side_effect=replace):
+                        respond = transport.side_effect
+
+                        def urlopen(request, *, timeout):
+                            if failure == "GET" and request.get_method() == "GET" and calls[-1]["conceptId"] == "second":
+                                raise OSError("GET failed")
+                            return respond(request, timeout=timeout)
+
+                        transport.side_effect = urlopen
+                        with self.assertRaisesRegex(OSError, f"{failure} failed"):
+                            icon_track.inject_icon_track(draft, plan, cache_dir=local, shared_cache=shared,
+                                                         http_config=(ENDPOINT, TEST_TOKEN))
+                    self.assertEqual([call["conceptId"] for call in calls], ["first", "second"])
+                    self.assertEqual(set(work.iterdir()), {draft, local, shared})
+                    self.assertEqual(draft.read_bytes(), original)
+                    self.assertEqual({path.name: path.read_bytes() for path in shared.iterdir()},
+                                     {existing.name: png_bytes()})
+                    self.assertEqual(set(local.iterdir()), {plan_cache_file(local, plan, i) for i in range(local_count)})
 
     def test_standalone_alpha_keeps_existing_output_on_ffmpeg_or_validation_failure(self):
         with tempfile.TemporaryDirectory() as folder:

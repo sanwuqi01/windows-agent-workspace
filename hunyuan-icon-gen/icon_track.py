@@ -11,6 +11,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import cache
@@ -20,7 +21,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import stat
 import sys
 import tempfile
 import unicodedata
@@ -31,13 +31,13 @@ from typing import Any, Callable
 
 from plan_icons import (
     DEFAULT_SCALE, SAFE_CORNERS, TOKENS, TRACK_DEFAULTS, US_PER_SECOND,
-    _number, _ranges_us, _seconds, _timed_ranges, check_avoid_ranges,
+    _covered_seconds, _number, _seconds, _timed_ranges, check_avoid_ranges, compute_density_bounds,
     read_plan_json, validate_placements, validated_concept_id,
     EXCLUDED_RUNTIME_TOP_DIRS as EXCLUDED_RUNTIME_TOP_DIRS,
     assert_external_path as _assert_outside_repo,
     publish_external_file as _publish_file,
 )
-from remove_bg import key_icon_to_transparent_png, validate_rgba_png
+from remove_bg import _assert_no_symlink_path, key_icon_to_transparent_png, validate_rgba_png
 
 TRACK_NAME = TRACK_DEFAULTS["track_name"]
 RENDER_INDEX = int(TRACK_DEFAULTS["render_index"])
@@ -54,21 +54,7 @@ def px_to_jianying_transform(x_px: float, y_px: float) -> tuple[float, float]:
 
 
 def _check_cache_path(path: Path, *, directory: bool = False) -> None:
-    # macOS exposes its system temporary directories through these fixed aliases.
-    system_aliases = {Path("/tmp"), Path("/var")} if sys.platform == "darwin" else set()
-    absolute = path.absolute()
-    for part in (*reversed(absolute.parents), absolute):
-        if part in system_aliases and part != absolute:
-            continue
-        try:
-            info = part.lstat()
-        except FileNotFoundError:
-            break
-        reparse_point = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-        if stat.S_ISLNK(info.st_mode) or reparse_point:
-            raise ValueError(f"图标缓存路径禁止使用符号链接：{part}")
-        if part != absolute and not stat.S_ISDIR(info.st_mode):
-            raise ValueError(f"图标缓存的父路径必须是目录：{part}")
+    _assert_no_symlink_path(path)
     _assert_outside_repo(path)
     if path.exists() and (not path.is_dir() if directory else not path.is_file()):
         expected = "目录" if directory else "普通文件"
@@ -92,13 +78,15 @@ def _trimmed_text(value: Any, field: str) -> str:
     return value.strip()
 
 
-def _alpha_filename(concept: str, style: str, model: str, prompt: str, source: str = "") -> str:
+def _alpha_filename(
+    concept: str, style: str, model: str, prompt: str, source: str = "", *, key_bg: str = "black",
+) -> str:
     key = concept.lower()
-    if prompt:
-        identity = [unicodedata.normalize("NFC", value.strip()) for value in (style, model, prompt)]
+    if prompt or key_bg != "black":
+        identity = [unicodedata.normalize("NFC", value.strip()) for value in (style, model, prompt, key_bg)]
         if source:
             identity.append(source)
-        fingerprint = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+        fingerprint = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
         key += f"_{fingerprint}"
     return f"{key}_alpha.png"
 
@@ -185,6 +173,10 @@ class IconAsset:
     shared: Path | None
     cached: Path | None
 
+    @property
+    def alpha_path(self) -> Path:
+        return self.cached if self.cached is not None and self.cached != self.shared else self.local
+
 
 def _prepare_asset(
     item: dict[str, Any], plan: dict[str, Any], cache_dir: Path,
@@ -213,11 +205,11 @@ def _prepare_asset(
     background = item.get("key_bg", "black")
     if background not in ("black", "white"):
         raise ValueError(f"{concept}.key_bg 仅支持 black 或 white")
-    local = cache_dir / _alpha_filename(concept, style, model, prompt, source)
+    local = cache_dir / _alpha_filename(concept, style, model, prompt, source, key_bg=background)
     shared = shared_cache / local.name if shared_cache is not None and prompt and not source else None
 
     candidates = [local]
-    if not prompt and concept != concept.lower():
+    if not prompt and background == "black" and concept != concept.lower():
         # Preserve pre-existing mixed-case files from old, prompt-less callers.
         candidates.append(cache_dir / f"{concept}_alpha.png")
     if shared is not None:
@@ -228,6 +220,7 @@ def _prepare_asset(
     transparent = bool(item.get("already_transparent"))
     if source and not source.startswith(("https://", "http://")):
         source_path = Path(source)
+        _assert_no_symlink_path(source_path)
         if transparent and source_path.suffix.lower() == ".png":
             validate_rgba_png(source_path)
             return IconAsset(concept, prompt, source, transparent, background, size, seed, local, shared, source_path)
@@ -269,28 +262,9 @@ def _publish_alpha_copy(source: Path, target: Path) -> None:
     _publish_file(target, copy_alpha)
 
 
-def _materialize_alpha_icon(
-    asset: IconAsset, get_http_config: Callable[[], tuple[str, str]] | None, *, timeout: int = 180,
+def _stage_alpha_icon(
+    asset: IconAsset, stage: Path, get_http_config: Callable[[], tuple[str, str]] | None, *, timeout: int = 180,
 ) -> tuple[Path, dict[str, Any]]:
-    if asset.cached is not None:
-        if asset.cached == asset.shared:
-            _publish_alpha_copy(asset.cached, asset.local)
-            return asset.local, {}
-        return asset.cached, {}
-
-    _check_cache_path(asset.local)
-    if asset.shared is not None:
-        _check_cache_path(asset.shared)
-    if asset.local.is_file():
-        # A repeated legacy item or another writer may have filled this cache after preflight.
-        try:
-            validate_rgba_png(asset.local)
-        except ValueError:
-            if get_http_config is None:
-                raise
-        else:
-            return asset.local, {}
-    asset.local.parent.mkdir(parents=True, exist_ok=True)
     response = {}
     source = asset.source
     if not source:
@@ -305,28 +279,79 @@ def _materialize_alpha_icon(
         if not isinstance(source, str) or not source.startswith(("https://", "http://")):
             raise ValueError("CloudBase tempFileURL 必须是 HTTP(S) 地址")
 
+    if source.startswith(("https://", "http://")):
+        raw_path = stage / "download"
+        _assert_outside_repo(raw_path)
+        req = urllib.request.Request(source, headers={"User-Agent": "hunyuan-icon-gen/2.1"})
+        with urllib.request.urlopen(req, timeout=30) as resp, raw_path.open("wb") as raw_file:
+            shutil.copyfileobj(resp, raw_file)
+    else:
+        raw_path = Path(source)
+        _assert_no_symlink_path(raw_path)
+    staged_alpha = stage / "alpha.png"
+    if asset.transparent and Path(source.split("?", 1)[0]).suffix.lower() == ".png":
+        shutil.copyfile(raw_path, staged_alpha)
+    else:
+        key_icon_to_transparent_png(raw_path, staged_alpha, bg=asset.background)
+    validate_rgba_png(staged_alpha)
+    return staged_alpha, response
+
+
+def _materialize_alpha_icon(
+    asset: IconAsset, get_http_config: Callable[[], tuple[str, str]], *, timeout: int,
+) -> tuple[Path, dict[str, Any]]:
+    # A repeated legacy item may have filled this cache after preflight.
+    if asset.cached is not None:
+        return asset.cached, {}
+    _check_cache_path(asset.local)
+    if asset.local.is_file():
+        try:
+            validate_rgba_png(asset.local)
+        except ValueError:
+            pass
+        else:
+            return asset.local, {}
+    asset.local.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=asset.local.parent) as directory:
-        stage = Path(directory)
-        if source.startswith(("https://", "http://")):
-            raw_path = stage / "download"
-            _assert_outside_repo(raw_path)
-            req = urllib.request.Request(source, headers={"User-Agent": "hunyuan-icon-gen/2.1"})
-            with urllib.request.urlopen(req, timeout=30) as resp, raw_path.open("wb") as raw_file:
-                shutil.copyfileobj(resp, raw_file)
-        else:
-            raw_path = Path(source)
-        staged_alpha = stage / "alpha.png"
-        if asset.transparent and Path(source.split("?", 1)[0]).suffix.lower() == ".png":
-            shutil.copyfile(raw_path, staged_alpha)
-        else:
-            key_icon_to_transparent_png(raw_path, staged_alpha, bg=asset.background)
-        validate_rgba_png(staged_alpha)
+        staged_alpha, response = _stage_alpha_icon(asset, Path(directory), get_http_config, timeout=timeout)
         _check_cache_path(asset.local)
         os.replace(staged_alpha, asset.local)
-
-    if asset.shared is not None:
-        _publish_alpha_copy(asset.local, asset.shared)
     return asset.local, response
+
+
+def _commit_injection(
+    assets: list[IconAsset], cache_dir: Path, target: Path, rendered: str,
+    get_http_config: Callable[[], tuple[str, str]] | None,
+) -> None:
+    with ExitStack() as stack:
+        pending: dict[Path, tuple[IconAsset, Path]] = {}
+        staging = None
+        for asset in assets:
+            if asset.local in pending:
+                continue
+            if asset.cached is None:
+                if staging is None:
+                    _check_cache_path(cache_dir, directory=True)
+                    cache_dir.mkdir(parents=True, exist_ok=True)
+                    staging = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=cache_dir)))
+                item_stage = staging / str(len(pending))
+                item_stage.mkdir()
+                alpha, _ = _stage_alpha_icon(asset, item_stage, get_http_config)
+                pending[asset.local] = asset, alpha
+            elif asset.cached == asset.shared:
+                pending[asset.local] = asset, asset.cached
+
+        for local, (asset, alpha) in pending.items():
+            if asset.cached is None:
+                _check_cache_path(local)
+                os.replace(alpha, local)
+            else:
+                _publish_alpha_copy(alpha, local)
+
+        _publish_file(target, lambda staged: staged.write_text(rendered, encoding="utf-8", newline="\n"))
+        for local, (asset, _) in pending.items():
+            if asset.cached is None and asset.shared is not None:
+                _publish_alpha_copy(local, asset.shared)
 
 
 def generate_icons_via_http(
@@ -427,41 +452,45 @@ def _prune_managed_tracks(draft: dict) -> tuple[list, dict]:
     return retained, materials
 
 
-def _draft_duration_s(draft: dict, *, required: bool) -> Decimal | None:
+def _draft_duration_s(draft: dict, *, strict: bool, required: bool) -> Decimal | None:
     declared = draft.get("duration")
     if "duration" in draft and (type(declared) is not int or declared < 0):
         raise ValueError("草稿 duration 必须是非负整数微秒")
-    photos = {row.get("id") for row in draft["materials"].get("videos", []) if row.get("type") == "photo"}
     spans = []
     for track in draft["tracks"]:
         if (track.get("type") != "video" or track.get("draft_compose_source") == "overlay"
+                or track.get("kinetic_typography_managed") is True
                 or any(str(track.get(key, "")).casefold() in {"空镜", "overlay"} for key in ("name", "id"))):
             continue
         intervals = []
         for segment in track.get("segments", []):
-            if segment.get("material_id") in photos:
-                continue
             time = segment.get("target_timerange", {})
             if not isinstance(time, dict):
                 continue
             start, duration = time.get("start"), time.get("duration")
             if type(start) is int and type(duration) is int and start >= 0 and duration > 0:
-                layer = segment.get("render_index", 0)
-                intervals.append((start, start + duration, layer if type(layer) is int else 0))
-        if intervals:
-            spans.append((min(start for start, _, _ in intervals), min(layer for _, _, layer in intervals),
-                          max(end for _, end, _ in intervals)))
+                layer = segment.get("render_index", track.get("render_index", 0))
+                intervals.append((start, start + duration, layer))
+        if not intervals:
+            continue
+        intervals.sort(key=lambda interval: interval[0])
+        start = end = intervals[0][0]
+        for left, right, _ in intervals:
+            if left > end:
+                break
+            end = max(end, right)
+        spans.append((start, not any(layer == 0 for _, _, layer in intervals), end))
 
     # The first base video track can be followed by episode tracks laid end to end.
     # Other overlapping tracks cannot extend the main timeline.
     main_end = 0
     for start, _, end in sorted(spans, key=lambda span: span[:2]):
-        if start == main_end or not main_end:
+        if start == main_end:
             main_end = end
 
     if required and not main_end:
         raise ValueError("v3 落点需要有有效时间范围的草稿主视频轨")
-    limits = [limit for limit in (main_end or None, declared) if limit is not None]
+    limits = [limit for limit in (main_end or None, None if strict else declared) if limit is not None]
     return _seconds(Decimal(min(limits)).scaleb(-6), "草稿主轨时长") if limits else None
 
 
@@ -480,6 +509,8 @@ def inject_icon_track(
     _check_cache_path(cache_dir, directory=True)
     if shared_cache is not None:
         _check_cache_path(shared_cache, directory=True)
+        if cache_dir.resolve().is_relative_to(shared_cache.resolve()):
+            raise ValueError("当期缓存必须位于共享缓存目录之外")
     target = output_path or draft_content_path
     _assert_outside_repo(target)
     if http_config is not None:
@@ -499,7 +530,7 @@ def inject_icon_track(
     original_tracks = draft.get("tracks", [])
     tracks, materials = _prune_managed_tracks(draft)
     removed_managed_tracks = len(tracks) != len(original_tracks)
-    duration = _draft_duration_s(draft, required=strict and bool(items)) if items else None
+    duration = _draft_duration_s(draft, strict=strict, required=strict and bool(items)) if items or strict else None
     min_gap, max_count = Decimal(0), 8
     avoid = []
     if strict:
@@ -507,17 +538,23 @@ def inject_icon_track(
         if not isinstance(pacing, dict):
             raise ValueError("pacing_summary 必须是对象")
         min_gap = _seconds(pacing.get("min_gap_s", 6), "min_gap_s")
+        if "avoid_ranges" in placements:
+            avoid = _timed_ranges(placements["avoid_ranges"], "全屏避让")
+        if duration is not None:
+            available = duration - _covered_seconds(avoid, duration)
+            _, max_count = compute_density_bounds(available)
         if "max_recommended" in pacing:
-            max_count = _int_value(pacing["max_recommended"], "pacing_summary.max_recommended")
-            if max_count < 0:
+            reported_max = _int_value(pacing["max_recommended"], "pacing_summary.max_recommended")
+            if reported_max < 0:
                 raise ValueError("pacing_summary.max_recommended 必须大于等于 0")
+            if reported_max > max_count:
+                raise ValueError(f"pacing_summary.max_recommended {reported_max} 超过推荐上限 {max_count}")
+            max_count = reported_max
         if "duration_s" in pacing:
             declared = _seconds(pacing["duration_s"], "pacing_summary.duration_s")
             if declared < 0:
                 raise ValueError("pacing_summary.duration_s 必须大于等于 0")
             duration = min(declared, duration) if duration is not None else declared
-        if "avoid_ranges" in placements:
-            avoid = _ranges_us(_timed_ranges(placements["avoid_ranges"], "全屏避让"))
 
     valid = validate_placements(items, duration_s=duration, min_gap_s=min_gap, max_count=max_count, strict=strict)
     prepared = []
@@ -543,8 +580,7 @@ def inject_icon_track(
         item = placement.item
         pos = SAFE_CORNERS[corner]
         tx, ty = px_to_jianying_transform(pos["x_px"], pos["y_px"])
-        alpha_png, _ = _materialize_alpha_icon(asset, get_http_config)
-        validate_rgba_png(alpha_png)
+        alpha_png = asset.alpha_path
         mat_id = str(uuid.uuid4()).upper()
         speed_id = str(uuid.uuid4()).upper()
         start_us = placement.start_us
@@ -609,7 +645,7 @@ def inject_icon_track(
 
     if new_segments or removed_managed_tracks or target != draft_content_path:
         rendered = json.dumps(draft, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
-        _publish_file(target, lambda staged: staged.write_text(rendered, encoding="utf-8", newline="\n"))
+        _commit_injection([asset for _, _, _, asset in prepared], cache_dir, target, rendered, get_http_config)
     return {"track_name": TRACK_NAME, "render_index": RENDER_INDEX, "count": len(manifest_items), "items": manifest_items}
 
 

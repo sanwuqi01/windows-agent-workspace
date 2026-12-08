@@ -234,7 +234,7 @@ def validate_placements(
 
 def _timed_ranges(
     data: Any, label: str, *, kinetic: bool = False,
-) -> list[tuple[Decimal, Decimal, str]]:
+) -> list[tuple[int, int, str]]:
     if isinstance(data, dict):
         keys = ("clips",) if kinetic else ("ranges", "shots", "clips")
         present = [key for key in keys if key in data]
@@ -252,6 +252,7 @@ def _timed_ranges(
         if not isinstance(entry, dict):
             raise ValueError(f"{field} 必须是对象")
         start = _seconds(entry.get("start_s"), f"{field}.start_s")
+        start_us = _to_us(start)
         end_value = entry.get("end_s")
         length_value = entry.get("duration_s")
         both = "end_s" in entry and "duration_s" in entry
@@ -268,34 +269,38 @@ def _timed_ranges(
                 end = _seconds(end_value, f"{field}.end_s") if "end_s" in entry else computed
                 if end <= start:
                     raise ValueError(f"{field} 的结束时间必须晚于开始时间")
-                if both and abs(computed - end) > Decimal("0.001"):
-                    raise ValueError("两种结束时间相差超过 0.001 秒")
+                end_us = _to_us(end)
+                if both:
+                    duration_end_us = start_us + _to_us(length)
+                    if abs(end_us - duration_end_us) > 1_000:
+                        raise ValueError(f"两种结束时间相差超过 0.001 秒（{end_us} µs / {duration_end_us} µs）")
+                    end_us = max(end_us, duration_end_us)
             except ValueError as exc:
                 if both:
                     raise ValueError(f"{field} end_s={end_value!s}, start_s + duration_s={computed}：{exc}") from exc
                 raise
-        ranges.append((start, end, str(entry.get("id") or index)))
+        if start_us < end_us:
+            ranges.append((start_us, end_us, str(entry.get("id") or index)))
     return ranges
 
 
-def _covered_seconds(ranges: list[tuple[Decimal, Decimal, str]], duration: Decimal) -> Decimal:
+def _covered_seconds(ranges: list[tuple[int, int, str]], duration: Decimal) -> Decimal:
     """Measure the union of avoid ranges within the episode."""
     covered = cursor = Decimal(0)
     for start, end, _ in sorted(ranges):
-        left, right = max(cursor, start), min(duration, end)
+        left = max(cursor, Decimal(start).scaleb(-6))
+        right = min(duration, Decimal(end).scaleb(-6))
         if right > left:
             covered += right - left
             cursor = right
     return covered
 
 
-def _ranges_us(ranges: list[tuple[Decimal, Decimal, str]]) -> list[tuple[int, int, str]]:
-    result = []
-    for start, end, label in ranges:
-        start_us, end_us = _to_us(start), _to_us(end)
-        if start_us < end_us:
-            result.append((start_us, end_us, label))
-    return result
+def compute_density_bounds(available_s: Decimal) -> tuple[int, int]:
+    if available_s < 20:
+        return 0, 2
+    minimum = max(2, int(min(available_s, 6 * 18) // 18))
+    return minimum, min(8, max(minimum + 1, math.ceil(available_s / 12)))
 
 
 def check_avoid_ranges(placement: Placement, ranges: list[tuple[int, int, str]]) -> None:
@@ -329,20 +334,16 @@ def compile_icon_brief(
     if not isinstance(items, list):
         raise ValueError("icon_brief.items 必须是数组")
 
-    avoid = _timed_ranges(avoid_ranges, "全屏避让") if avoid_ranges is not _OMITTED else []
-    kinetic = _timed_ranges(kinetic_manifest, "纯文字排版", kinetic=True) if kinetic_manifest is not _OMITTED else []
-    # Density uses the original decimal thresholds. Timing checks use the rounded endpoints.
+    avoid_us = _timed_ranges(avoid_ranges, "全屏避让") if avoid_ranges is not _OMITTED else []
+    kinetic_us = _timed_ranges(kinetic_manifest, "纯文字排版", kinetic=True) if kinetic_manifest is not _OMITTED else []
+    # Preserve the decimal episode duration when comparing density thresholds.
     with localcontext() as ctx:
         ctx.prec = MAX_SECONDS_PRECISION + 12
-        avoid_total = _covered_seconds(avoid, duration)
+        avoid_total = _covered_seconds(avoid_us, duration)
         available = duration - avoid_total
-        min_count, max_count = 0, 2
-        if available >= 20:
-            min_count = max(2, int(min(available, 6 * 18) // 18))
-            max_count = min(8, max(min_count + 1, math.ceil(available / 12)))
+        min_count, max_count = compute_density_bounds(available)
 
     valid = validate_placements(items, duration_s=duration, min_gap_s=min_gap, max_count=max_count)
-    avoid_us, kinetic_us = _ranges_us(avoid), _ranges_us(kinetic)
     compiled = []
     count = len(valid)
     warnings = []
