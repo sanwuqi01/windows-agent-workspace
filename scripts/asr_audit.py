@@ -10,14 +10,22 @@ from pathlib import Path
 import re
 import sys
 from tempfile import NamedTemporaryFile
-from unicodedata import category
+from unicodedata import category, normalize
 
 
 FILLERS = frozenset("去嗯啊对哦呃是呢呀啦")
-POLLUTION_TERMS = ("请不吝点赞", "订阅", "转发", "打赏支持", "中文字幕", "本视频由", "感谢观看")
+POLLUTION_TERMS = (
+    "请不吝点赞", "点赞关注", "点赞订阅", "点赞转发", "转发支持", "关注转发", "一键三连",
+    "请订阅", "欢迎订阅", "订阅本频道", "打赏支持", "中文字幕", "本视频由", "感谢观看",
+    "谢谢观看", "记得点赞",
+)
 EDGE_SECONDS = 60
+DEFAULT_MAX_RUN_GAP_S = 5.0
 TIMESTAMP = r"([0-9]{2,}):([0-5][0-9]):([0-5][0-9])[,\.]([0-9]{3})"
-SRT_TIMING = re.compile(rf"{TIMESTAMP}\s+-->\s+{TIMESTAMP}(?:[ \t]+.*)?")
+SRT_TIMING = re.compile(rf"{TIMESTAMP}[ \t]+-->[ \t]+{TIMESTAMP}[ \t]*")
+SRT_STYLE = re.compile(r"</?[a-zA-Z][\w-]*(?=[\s/>])(?:[^<>\"'\n]|\"[^\"\n]*\"|'[^'\n]*')*>"
+                       r"|\{\\[^{}\n]*\}")
+NUMERIC_SEPARATORS = frozenset(".-~/:")
 
 
 @dataclass(frozen=True)
@@ -28,8 +36,18 @@ class Segment:
 
 
 def norm(text: str) -> str:
-    """Strip Unicode punctuation and whitespace, then lowercase."""
-    return "".join(char for char in text if not char.isspace() and not category(char).startswith("P")).lower()
+    """Normalize transcript text while keeping separators inside numbers."""
+    text = "".join(char for char in text if category(char) != "Cf")
+    text = normalize("NFC", normalize("NFKC", SRT_STYLE.sub("", text)))
+    text = "".join(text.split())
+    result = []
+    for index, char in enumerate(text):
+        if char in NUMERIC_SEPARATORS:
+            if 0 < index < len(text) - 1 and text[index - 1].isdecimal() and text[index + 1].isdecimal():
+                result.append(char)
+        elif not category(char).startswith("P"):
+            result.append(char)
+    return "".join(result).casefold()
 
 
 def _srt_seconds(fields: tuple[str, ...]) -> float:
@@ -47,9 +65,11 @@ def parse_srt(content: str) -> list[Segment]:
         lines = block.strip().splitlines()
         if lines[0].strip().isascii() and lines[0].strip().isdigit():
             lines = lines[1:]
-        timing = SRT_TIMING.fullmatch(lines[0].strip()) if lines else None
+        timing = SRT_TIMING.fullmatch(lines[0]) if lines else None
         if timing is None:
             raise ValueError(f"SRT 第 {index} 段时间行无效")
+        if any("-->" in line for line in lines[1:]):
+            raise ValueError(f"SRT 第 {index} 段正文含时码箭头，检查 cue 之间的空行")
         start, end = _srt_seconds(timing.groups()[:4]), _srt_seconds(timing.groups()[4:])
         segments.append(Segment(start, end, "\n".join(lines[1:]).strip()))
     _validate_segments(segments)
@@ -103,7 +123,7 @@ def load_transcript(path: str | Path) -> tuple[list[Segment], float]:
     return segments, _transcript_duration(segments, data.get("duration"))
 
 
-def _run_findings(segments: list[Segment], keys: list[str], minimum: int) -> list[dict]:
+def _run_findings(segments: list[Segment], keys: list[str], minimum: int, max_run_gap_s: float) -> list[dict]:
     findings = []
     start = 0
     previous = ""
@@ -120,7 +140,7 @@ def _run_findings(segments: list[Segment], keys: list[str], minimum: int) -> lis
             })
 
     for index, key in enumerate(keys):
-        if key != previous:
+        if key != previous or (index > 0 and segments[index].start - segments[index - 1].end > max_run_gap_s):
             flush(index)
             start, previous = index, key
     flush(len(segments))
@@ -128,7 +148,8 @@ def _run_findings(segments: list[Segment], keys: list[str], minimum: int) -> lis
 
 
 def audit_segments(
-    segments: list[Segment], glossary: dict[str, str] | None = None, *, duration: float | None = None
+    segments: list[Segment], glossary: dict[str, str] | None = None, *, duration: float | None = None,
+    max_run_gap_s: float = DEFAULT_MAX_RUN_GAP_S,
 ) -> dict:
     """Report detections and advisories without editing any transcript."""
     if glossary is None:
@@ -138,15 +159,17 @@ def audit_segments(
         for wrong, right in glossary.items()
     ):
         raise ValueError("专名表须为 {错词: 正词} 的 JSON 对象，词条不能为空")
+    if not is_nonnegative_number(max_run_gap_s):
+        raise ValueError("max_run_gap_s 须为非负秒数")
     _validate_segments(segments)
     duration = _transcript_duration(segments, duration)
 
-    short_texts = ["".join(segment.text.split()) for segment in segments]
-    filler_keys = ["filler" if 1 <= len(text) <= 2 and FILLERS.issuperset(text) else "" for text in short_texts]
+    normalized = [norm(segment.text) for segment in segments]
+    filler_keys = ["filler" if 1 <= len(text) <= 2 and FILLERS.issuperset(text) else "" for text in normalized]
     hallucinations = {
-        "A": _run_findings(segments, filler_keys, 5),
+        "A": _run_findings(segments, filler_keys, 5, max_run_gap_s),
         "B": [],
-        "C": _run_findings(segments, [norm(segment.text) for segment in segments], 10),
+        "C": _run_findings(segments, normalized, 10, max_run_gap_s),
     }
     warnings = {"orphans": [], "glossary": []}
 
@@ -155,7 +178,7 @@ def audit_segments(
             return {"index": index, **asdict(segments[index])}
         return None
 
-    for index, (segment, short_text) in enumerate(zip(segments, short_texts)):
+    for index, (segment, short_text) in enumerate(zip(segments, normalized)):
         if segment.start <= EDGE_SECONDS or segment.start >= duration - EDGE_SECONDS:
             terms = [term for term in POLLUTION_TERMS if term in short_text]
             if terms:
@@ -202,6 +225,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("transcript", type=Path, help="Whisper JSON 或 SRT")
     parser.add_argument("--glossary", type=Path)
+    parser.add_argument("--max-run-gap", type=float, default=DEFAULT_MAX_RUN_GAP_S,
+                        help="A/C 类循环的最大相邻段间隔（秒，默认 5.0）")
     parser.add_argument("--out", type=Path, help="省略时将 JSON 写到标准输出")
     parser.add_argument("--allow-warnings", action="store_true", help="发现幻觉时仍返回 0，报告保留失败状态")
     args = parser.parse_args(argv)
@@ -210,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
         glossary = read_json(args.glossary) if args.glossary else {}
         if not isinstance(glossary, dict):
             raise ValueError("专名表须为 {错词: 正词} 的 JSON 对象")
-        report = audit_segments(segments, glossary, duration=duration)
+        report = audit_segments(segments, glossary, duration=duration, max_run_gap_s=args.max_run_gap)
         inputs = [args.transcript, args.glossary] if args.glossary else [args.transcript]
         write_report(report, args.out, inputs)
     except (ValueError, OSError) as error:

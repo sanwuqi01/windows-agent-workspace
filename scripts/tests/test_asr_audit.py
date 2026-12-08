@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 
-from scripts.asr_audit import Segment, audit_segments, load_transcript, parse_srt
+from scripts.asr_audit import Segment, audit_segments, load_transcript, norm, parse_srt
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "asr_audit.py"
@@ -16,6 +16,15 @@ def sequential(texts):
 
 
 class AuditTests(unittest.TestCase):
+    def test_norm_preserves_numeric_separators_including_fullwidth_forms(self):
+        for source, expected in (
+            ("每天１．５毫克", "每天1.5毫克"), ("间隔１－２天", "间隔1-2天"),
+            ("１～２", "1~2"), ("１／２", "1/2"), ("１：２", "1:2"),
+            ("1.5-2.0", "1.5-2.0"), ("1 － 2", "1-2"), ("～按时／复查！", "按时复查"),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(norm(source), expected)
+
     def test_a_detects_mixed_fillers_and_flushes_at_eof(self):
         segments = sequential(["医学内容", " 嗯 ", "对\n对", "呃", "呢", "呀啦"])
         report = audit_segments(segments)
@@ -28,9 +37,37 @@ class AuditTests(unittest.TestCase):
         finding, = audit_segments(segments)["hallucinations"]["A"]
         self.assertEqual((finding["first_index"], finding["last_index"], finding["end"]), (0, 4, 4.5))
 
+    def test_a_detects_five_punctuated_filler_cards(self):
+        for cards in (["嗯。"] * 5, ["（嗯）", "嗯。", "，嗯、", "嗯， 啊！", " 嗯   "]):
+            with self.subTest(cards=cards):
+                finding, = audit_segments(sequential(cards))["hallucinations"]["A"]
+                self.assertEqual((finding["first_index"], finding["count"]), (0, 5))
+
+    def test_d_detects_single_glyph_after_removing_punctuation(self):
+        cards = sequential([" 好！ ", "医学内容", "（来？）", "。"])
+        orphans = audit_segments(cards)["warnings"]["orphans"]
+        self.assertEqual([row["index"] for row in orphans], [0, 2])
+        self.assertEqual(orphans[0]["text"], " 好！ ")
+
+    def test_a_and_c_do_not_count_repeats_across_long_gaps(self):
+        for rule, phrase, minimum in (("A", "嗯", 5), ("C", "按时复查", 10)):
+            with self.subTest(rule=rule):
+                segments = [Segment(60 * index, 60 * index + 0.5, phrase) for index in range(minimum)]
+                self.assertTrue(audit_segments(segments)["pass"])
+                self.assertEqual(audit_segments(segments, max_run_gap_s=59.5)["hallucinations"][rule][0]["count"], minimum)
+
+    def test_a_and_c_flush_completed_runs_at_gap_and_eof(self):
+        for rule, phrase, minimum in (("A", "嗯", 5), ("C", "按时复查", 10)):
+            first = sequential([phrase] * minimum)
+            second_start = first[-1].end + 5.001
+            second = [Segment(second_start + seg.start, second_start + seg.end, seg.text) for seg in first]
+            with self.subTest(rule=rule):
+                findings = audit_segments(first + second)["hallucinations"][rule]
+                self.assertEqual([(row["first_index"], row["count"]) for row in findings], [(0, minimum), (minimum, minimum)])
+
     def test_b_head_and_tail_only_with_all_terms(self):
         segments = [
-            Segment(0, 1, "请不吝点赞，订阅，转发，打赏支持"),
+            Segment(0, 1, "请不吝点赞，欢迎订阅，转发支持，打赏支持"),
             Segment(60, 61, "中文字幕"),
             Segment(150, 151, "我们这里可以转发"),
             Segment(240, 241, "本视频由团队制作，感谢观看"),
@@ -39,8 +76,22 @@ class AuditTests(unittest.TestCase):
         matches = report["hallucinations"]["B"]
         self.assertFalse(report["pass"])
         self.assertEqual([item["index"] for item in matches], [0, 1, 3])
-        self.assertEqual(matches[0]["terms"], ["请不吝点赞", "订阅", "转发", "打赏支持"])
+        self.assertEqual(matches[0]["terms"], ["请不吝点赞", "转发支持", "欢迎订阅", "打赏支持"])
         self.assertEqual(matches[-1]["terms"], ["本视频由", "感谢观看"])
+
+    def test_b_allows_medical_instructions_at_the_edges(self):
+        segments = [Segment(10, 12, "就诊前请将检查报告转发给医生"),
+                    Segment(85, 89, "您可在平台订阅复诊提醒")]
+        report = audit_segments(segments, duration=90)
+        self.assertTrue(report["pass"])
+        self.assertEqual(report["hallucinations"]["B"], [])
+
+    def test_b_recognizes_explicit_promotional_phrases(self):
+        terms = ("请不吝点赞", "点赞关注", "点赞订阅", "点赞转发", "转发支持", "关注转发", "一键三连",
+                 "请订阅", "欢迎订阅", "订阅本频道", "打赏支持", "中文字幕", "本视频由", "感谢观看",
+                 "谢谢观看", "记得点赞")
+        matches = audit_segments(sequential(terms))["hallucinations"]["B"]
+        self.assertEqual([row["terms"] for row in matches], [[term] for term in terms])
 
     def test_c_normalizes_and_flushes_at_eof(self):
         repeated = ["「检查 A！」", "检查 a。"] * 5
@@ -52,6 +103,11 @@ class AuditTests(unittest.TestCase):
         segments = sequential(["相同文本"] * 9 + ["。"] * 10 + ["相同文本"] * 9)
         self.assertTrue(audit_segments(segments)["pass"])
         self.assertEqual(audit_segments([])["hallucinations"], {"A": [], "B": [], "C": []})
+
+    def test_c_treats_styled_and_unicode_equivalent_text_as_a_repeat(self):
+        variants = ["检查ＣＴ", "检\u200b查CT", "检查～CT", "<i>检查</i><b>CT</b>", r"{\an8}检查ct"]
+        finding, = audit_segments(sequential(variants * 2))["hallucinations"]["C"]
+        self.assertEqual(finding["count"], 10)
 
     def test_c_flushes_on_text_change(self):
         segments = sequential(["相同文本"] * 10 + ["另一句话"])
@@ -75,7 +131,7 @@ class AuditTests(unittest.TestCase):
 
     def test_srt_parses_multiline_bom_crlf_and_optional_index(self):
         content = ("\ufeff1\r\n00:00:01,250 --> 00:00:02,500\r\n第一行\r\n第二行\r\n \r\n  \r\n"
-                   "01:02:03.125 --> 01:02:04.375 X1:0 X2:1\r\n对\r\n")
+                   "01:02:03.125 --> 01:02:04.375 \t\r\n对\r\n")
         self.assertEqual(parse_srt(content), [Segment(1.25, 2.5, "第一行\n第二行"), Segment(3723.125, 3724.375, "对")])
 
     def test_srt_rejects_an_invalid_or_out_of_order_cue(self):
@@ -101,6 +157,38 @@ class AuditTests(unittest.TestCase):
 class AuditCliTests(unittest.TestCase):
     def run_cli(self, *args):
         return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)], capture_output=True, encoding="utf-8")
+
+    def test_cli_rejects_a_trailing_timing_suffix_and_a_cue_swallowed_into_text(self):
+        with tempfile.TemporaryDirectory() as directory:
+            srt = Path(directory) / "识别.srt"
+            for suffix, diagnostic in (
+                (" --> 00:00:99,000\n有效", "时间行无效"),
+                (" X1:0 X2:1\n有效", "时间行无效"),
+                ("\n有效\n2\n00:00:65,000 --> 00:00:00,000\n误识别", "正文含时码箭头"),
+                ("\n有效\n2\n00:00:01,000 --> 00:00:02,000\n下一条", "正文含时码箭头"),
+            ):
+                with self.subTest(suffix=suffix):
+                    srt.write_text("1\n00:00:00,000 --> 00:00:01,000" + suffix, encoding="utf-8")
+                    result = self.run_cli(srt, "--allow-warnings")
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(diagnostic, result.stderr)
+                    self.assertEqual(result.stdout, "")
+
+    def test_cli_max_run_gap_overrides_default_and_rejects_invalid_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            transcript = Path(directory) / "whisper.json"
+            transcript.write_text(json.dumps({"segments": [
+                {"start": i * 6, "end": i * 6 + 0.5, "text": "嗯。"} for i in range(5)
+            ]}), encoding="utf-8")
+            self.assertEqual(self.run_cli(transcript).returncode, 0)
+            result = self.run_cli(transcript, "--max-run-gap", "5.5")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["hallucinations"]["A"][0]["count"], 5)
+            for invalid in ("-1", "nan", "inf"):
+                with self.subTest(invalid=invalid):
+                    result = self.run_cli(transcript, "--max-run-gap", invalid)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("max_run_gap_s", result.stderr)
 
     def test_cli_blocks_hallucinations_unless_override_keeps_failure_report(self):
         with tempfile.TemporaryDirectory() as directory:
