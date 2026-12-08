@@ -11,6 +11,36 @@ python scripts\batch_intake.py intake --source E:\广济医疗-医生IP-原素�
 
 `--search-roots` 接受逗号分隔的目录。入库复制源目录第一层视频和 Word 文档，返回 JSON 摘要，首次创建空的交付清单。`--fix-docx` 在副本中修复短标题，保留原始文档备份。探测和转码可分别用 `--ffprobe`、`--ffmpeg` 指定程序。
 
+## 粗剪前审计转写
+
+以下两项质检在 macOS 与 Win 11 使用 Python 3.10+ 标准库，直接读取已有的识别和字幕文件。macOS 可将示例中的 `python` 换成 `python3`，路径分隔符换成 `/`。
+
+```bat
+python scripts\asr_audit.py whisper.json --glossary medical_terms.json --out audit_report.json
+python scripts\asr_audit.py whisper.srt --out audit_report.json
+```
+
+输入为 Whisper JSON 的 `segments: [{start, end, text}]` 或 SRT。按字幕段开始时间判断首尾各 60 秒内的污染。Whisper JSON 可提供总时长 `duration`（秒），缺省时取最晚一段的结束时间。报告的 `hallucinations.A/B/C` 分别列出语气字循环、首尾污染和重复句循环。
+
+可选专名表格式为 `{"心访颤动":"心房颤动"}`。报告的 `warnings.orphans` 记录单字卡和前后字幕，便于判断并到前卡 `merge`、并到后卡 `next` 或移除漏字 `leak`。`warnings.glossary` 按段记录错词、建议正词和命中次数。人工确认后在粗剪计划中处理。
+
+三类幻觉全空时 `pass=true`，退出码为 0。发现幻觉时正常写出 `pass=false` 的报告，退出码为 2。`--allow-warnings` 可让该次命令退出 0，报告仍记录失败，供人工排查。
+
+## 粗剪后核验语义和字幕
+
+```bat
+python scripts\verify_cut_semantics.py verify plan.json primary.srt --asr-secondary secondary.txt --captions-json captions_plan.json --out verify_receipt.json
+python scripts\verify_cut_semantics.py check-receipt plan.json verify_receipt.json
+```
+
+`plan.json` 示例为 `{"cuts":[{"name":"第 1 期","must_present":["按时复查"],"must_absent":["这一句删掉"]}]}`。每个 `cut` 的短语只用本条粗剪的证据核对。多条粗剪时，主识别、副识别和字幕分别按 `cuts[]` 顺序列出文件，例如 `verify plan.json a.txt b.srt --asr-secondary a2.srt b2.txt`。可选的副识别和字幕文件组各自可整体省略。两个质检命令省略 `--out` 时将 JSON 写到标准输出。
+
+必留句在所有提供的识别中均缺失才拦截。双识别只有一套听到时，回执登记 `notes` 和 `disagreements`，请人工复听。必删句被任意识别听到即拦截。`max_gap_s` 默认 0.8 秒，可在计划顶层配置或在单条粗剪中覆盖。相邻非空 SRT 段的覆盖之间，超过该阈值加 0.1 秒容差的空档会提示人工复听。TXT 可核对短语。
+
+字幕沿用对谈粗剪 `captions_plan.json` 结构。示例为 `{"segments_tl":[{"tl_in_f":0,"tl_out_f":120}],"normal":[{"si":0,"sf":0,"ef":120,"text":"按时复查"}]}`。`si` 是从 0 开始的视频段索引，每张卡须满足 `tl_in_f <= sf < ef <= tl_out_f`。字幕全角字符宽度为 1，半角为 0.5。中文排版中宽度不定的字符按全角计。`caption_hard_limit` 默认为 13，可在计划顶层配置或在单条粗剪中覆盖。
+
+回执记录 `pass`、`fails`、`notes`、`disagreements`、`timestamp_utc` 与计划文件原始字节的 `plan_sha256`。两条子命令通过时退出 0，核验失败时退出 1，输入无效时退出 2。`check-receipt` 要求 `pass` 为 JSON 布尔值 `true`，且哈希与当前计划一致。更新计划后须重新核验。回执记录机器识别和字幕校验的结果，人工复听按工作台要求另行登记。
+
 ## 草稿校验、回填与登记
 
 ```bat

@@ -9,7 +9,9 @@
 | 任务 | 模块 / 入口 | 先读 |
 |---|---|---|
 | 批次原素材定位、`_打标` 复制、1080×1920 转码、`.docx` 标题修复、初始化清单 | `python scripts\batch_intake.py` | `scripts\README.md` |
+| 转写完成后、粗剪前检查 Whisper 幻觉、单字卡和医学专名 | `python scripts\asr_audit.py <转写.json或.srt> --out <audit_report.json>` | `scripts\README.md` |
 | 视频打标、口播剪辑、重点词（`--density 3-4s --min-gap 2`）、中性音效 | `talking-head-auot-cut\工作台环境.cmd` + `workbench.py` | `talking-head-auot-cut\AGENTS.md` |
+| 粗剪后核验独立转写和字幕切点，交付前核对回执与当前计划 | `python scripts\verify_cut_semantics.py verify <plan.json> <主识别> --out <verify_receipt.json>`，交付前用 `check-receipt <plan.json> <verify_receipt.json>` | `scripts\README.md` |
 | 整期筷子 AI 空镜规划（旧版 `code_shots` 代码动效已下架停用） | `medical-motion\plan.cmd ... --kuaizi-only` | `docs\dsh-storyboard.md` · `medical-motion\README.md` |
 | 筷子 AI 空镜与封面（仅走已登录 Edge CDP，先 `probe`） | `kuaizi-empty-shot\...\storyboard.mjs` & `generate.mjs` | `kuaizi-empty-shot\WORKSPACE.md` |
 | 透明背景多方向重点词纯文字排版（`#FFF589` + 10种逐段差异动效 + 从容慢节奏 + 防裁切自适应） | `kinetic-typography\run.cmd` | `kinetic-typography\AGENT.md` · `kinetic-typography\tokens.json` |
@@ -24,6 +26,7 @@
 `① batch_intake 入库 → ② tagging 打标 → ③ talking-head 单期口播（重点词+音效） → ④ 定标题改名（2–12字） → ⑤ 封面 / 筷子空镜（--kuaizi-only）/ 章节条（旧版代码动效已停用） → ⑥ draft_compose 回填与校验 → ⑦ 合并并登记单一终稿 + 更新交付清单.json`
 
 - 生产入口统一在 `F:\agent\`；`E:\广济工作台` 为只读历史备份，禁止写入。
+- 粗剪前用 `asr_audit.py` 检查转写，发现幻觉时先核对对应时段。粗剪后用 `verify_cut_semantics.py` 核对必留句、必删句和字幕护栏。按回执的 `notes` 人工复听有分歧的片段，交付前用 `check-receipt` 复核当前计划哈希。
 - 目录名 `talking-head-auot-cut` 为既有拼写，保留不改名。
 - 筷子空镜**唯一四段式**：`<口播原句压成一句>，<≤15字机制锚点>。生成合适的3D医学科普动画，画面里不要出现任何文字。`（写实空景改为 `写实摄影空镜`，并加 `画面里不要出现人物`；禁写镜头/打光/色调/画幅词；空镜零真人；新主题先试 1 条抽帧再放量）。
 - 旧版带背景 `code_shots` 代码动效已下架停用（默认关闭）；禁止在 DSH 生产中传入 `--allow-legacy-code-shots`。

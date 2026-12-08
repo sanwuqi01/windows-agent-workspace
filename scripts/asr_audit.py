@@ -1,0 +1,224 @@
+"""Audit Whisper JSON or SRT before using the transcript for editing."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict, dataclass
+import json
+import math
+from pathlib import Path
+import re
+import sys
+from tempfile import NamedTemporaryFile
+from unicodedata import category
+
+
+FILLERS = frozenset("去嗯啊对哦呃是呢呀啦")
+POLLUTION_TERMS = ("请不吝点赞", "订阅", "转发", "打赏支持", "中文字幕", "本视频由", "感谢观看")
+EDGE_SECONDS = 60
+TIMESTAMP = r"([0-9]{2,}):([0-5][0-9]):([0-5][0-9])[,\.]([0-9]{3})"
+SRT_TIMING = re.compile(rf"{TIMESTAMP}\s+-->\s+{TIMESTAMP}(?:[ \t]+.*)?")
+
+
+@dataclass(frozen=True)
+class Segment:
+    start: float
+    end: float
+    text: str
+
+
+def norm(text: str) -> str:
+    """Strip Unicode punctuation and whitespace, then lowercase."""
+    return "".join(char for char in text if not char.isspace() and not category(char).startswith("P")).lower()
+
+
+def _srt_seconds(fields: tuple[str, ...]) -> float:
+    hours, minutes, seconds, milliseconds = map(int, fields)
+    return hours * 3600 + minutes * 60 + seconds + milliseconds / 1000
+
+
+def parse_srt(content: str) -> list[Segment]:
+    """Read SRT cues, including multiline text and optional cue numbers."""
+    content = content.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not content:
+        return []
+    segments = []
+    for index, block in enumerate(re.split(r"\n(?:[ \t]*\n)+", content), 1):
+        lines = block.strip().splitlines()
+        if lines[0].strip().isascii() and lines[0].strip().isdigit():
+            lines = lines[1:]
+        timing = SRT_TIMING.fullmatch(lines[0].strip()) if lines else None
+        if timing is None:
+            raise ValueError(f"SRT 第 {index} 段时间行无效")
+        start, end = _srt_seconds(timing.groups()[:4]), _srt_seconds(timing.groups()[4:])
+        segments.append(Segment(start, end, "\n".join(lines[1:]).strip()))
+    _validate_segments(segments)
+    return segments
+
+
+def is_nonnegative_number(value: object) -> bool:
+    return (type(value) is int and value >= 0
+            or type(value) is float and math.isfinite(value) and value >= 0)
+
+
+def _validate_segments(segments: list[Segment]) -> None:
+    previous_start = 0
+    for index, segment in enumerate(segments, 1):
+        if not (is_nonnegative_number(segment.start) and is_nonnegative_number(segment.end)
+                and previous_start <= segment.start <= segment.end and isinstance(segment.text, str)):
+            raise ValueError(f"第 {index} 段须有有效的起止秒数和文本，并按开始时间排列")
+        previous_start = segment.start
+
+
+def read_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def _transcript_duration(segments: list[Segment], duration: float | None = None) -> float:
+    last_end = max((segment.end for segment in segments), default=0)
+    if duration is None:
+        return last_end
+    if not is_nonnegative_number(duration) or duration < last_end:
+        raise ValueError("duration 须为有效秒数且覆盖所有段")
+    return duration
+
+
+def load_transcript(path: str | Path) -> tuple[list[Segment], float]:
+    """Return the timed transcript and the media duration when supplied."""
+    path = Path(path)
+    if path.suffix.lower() == ".srt":
+        segments = parse_srt(path.read_text(encoding="utf-8-sig"))
+        return segments, _transcript_duration(segments)
+
+    data = read_json(path)
+    rows = data.get("segments") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("Whisper JSON 须含 segments 数组")
+    segments = []
+    for index, row in enumerate(rows, 1):
+        if not isinstance(row, dict) or not {"start", "end", "text"} <= row.keys():
+            raise ValueError(f"Whisper JSON 第 {index} 段缺少 start、end 或 text")
+        segments.append(Segment(row["start"], row["end"], row["text"]))
+    _validate_segments(segments)
+    return segments, _transcript_duration(segments, data.get("duration"))
+
+
+def _run_findings(segments: list[Segment], keys: list[str], minimum: int) -> list[dict]:
+    findings = []
+    start = 0
+    previous = ""
+
+    def flush(stop: int) -> None:
+        if previous and stop - start >= minimum:
+            findings.append({
+                "first_index": start,
+                "last_index": stop - 1,
+                "start": segments[start].start,
+                "end": max(segment.end for segment in segments[start:stop]),
+                "count": stop - start,
+                "text": segments[start].text,
+            })
+
+    for index, key in enumerate(keys):
+        if key != previous:
+            flush(index)
+            start, previous = index, key
+    flush(len(segments))
+    return findings
+
+
+def audit_segments(
+    segments: list[Segment], glossary: dict[str, str] | None = None, *, duration: float | None = None
+) -> dict:
+    """Report detections and advisories without editing any transcript."""
+    if glossary is None:
+        glossary = {}
+    if not isinstance(glossary, dict) or any(
+        not isinstance(wrong, str) or not wrong.strip() or not isinstance(right, str) or not right.strip()
+        for wrong, right in glossary.items()
+    ):
+        raise ValueError("专名表须为 {错词: 正词} 的 JSON 对象，词条不能为空")
+    _validate_segments(segments)
+    duration = _transcript_duration(segments, duration)
+
+    short_texts = ["".join(segment.text.split()) for segment in segments]
+    filler_keys = ["filler" if 1 <= len(text) <= 2 and FILLERS.issuperset(text) else "" for text in short_texts]
+    hallucinations = {
+        "A": _run_findings(segments, filler_keys, 5),
+        "B": [],
+        "C": _run_findings(segments, [norm(segment.text) for segment in segments], 10),
+    }
+    warnings = {"orphans": [], "glossary": []}
+
+    def context(index: int) -> dict | None:
+        if 0 <= index < len(segments):
+            return {"index": index, **asdict(segments[index])}
+        return None
+
+    for index, (segment, short_text) in enumerate(zip(segments, short_texts)):
+        if segment.start <= EDGE_SECONDS or segment.start >= duration - EDGE_SECONDS:
+            terms = [term for term in POLLUTION_TERMS if term in short_text]
+            if terms:
+                hallucinations["B"].append({**context(index), "terms": terms})
+        if len(short_text) == 1 and short_text.isalnum():
+            warnings["orphans"].append({
+                **context(index),
+                "previous": context(index - 1),
+                "next": context(index + 1),
+            })
+        for wrong, right in glossary.items():
+            count = segment.text.count(wrong)
+            if count:
+                warnings["glossary"].append({**context(index), "wrong": wrong, "suggestion": right, "count": count})
+
+    return {
+        "pass": not any(hallucinations.values()),
+        "duration_s": duration,
+        "segment_count": len(segments),
+        "hallucinations": hallucinations,
+        "warnings": warnings,
+    }
+
+
+def write_report(report: dict, out: Path | None, inputs: list[Path]) -> None:
+    """Publish complete UTF-8 JSON, preserving any source input."""
+    payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+    if out is None:
+        sys.stdout.write(payload)
+        return
+    if any(out.resolve() == source.resolve() or (out.exists() and out.samefile(source)) for source in inputs):
+        raise ValueError("--out 不能指向输入文件")
+    handle = NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=out.parent, delete=False)
+    temporary = Path(handle.name)
+    try:
+        with handle:
+            handle.write(payload)
+        temporary.replace(out)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("transcript", type=Path, help="Whisper JSON 或 SRT")
+    parser.add_argument("--glossary", type=Path)
+    parser.add_argument("--out", type=Path, help="省略时将 JSON 写到标准输出")
+    parser.add_argument("--allow-warnings", action="store_true", help="发现幻觉时仍返回 0，报告保留失败状态")
+    args = parser.parse_args(argv)
+    try:
+        segments, duration = load_transcript(args.transcript)
+        glossary = read_json(args.glossary) if args.glossary else {}
+        if not isinstance(glossary, dict):
+            raise ValueError("专名表须为 {错词: 正词} 的 JSON 对象")
+        report = audit_segments(segments, glossary, duration=duration)
+        inputs = [args.transcript, args.glossary] if args.glossary else [args.transcript]
+        write_report(report, args.out, inputs)
+    except (ValueError, OSError) as error:
+        parser.error(str(error))
+    return 0 if report["pass"] or args.allow_warnings else 2
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+    raise SystemExit(main())
