@@ -17,7 +17,7 @@
 | 透明背景多方向重点词纯文字排版（`#FFF589` + 10种逐段差异动效 + 从容慢节奏 + 防裁切自适应） | `kinetic-typography\run.cmd` | `kinetic-typography\AGENT.md` · `kinetic-typography\tokens.json` |
 | 高级感通用文字动效音效库与剪映自动上轨（联动 `kinetic_manifest.json`，零手动贴音效） | `kinetic-sfx\run.cmd` | `kinetic-sfx\AGENT.md` · `kinetic-sfx\catalog.json` |
 | 腾讯混元图标识别与透明去背（`hy-image-v3.5-preview` + 512px RGBA PNG） | `hunyuan-icon-gen\run.cmd` | `hunyuan-icon-gen\AGENT.md` · `hunyuan-icon-gen\tokens.json` |
-| 五段章节进度条窄条 MP4（按最终成片字幕对齐） | `chapter-progress-bar\run.cmd` | `chapter-progress-bar\AGENT.md` |
+| 五段章节进度条窄条 MP4（**严禁多期合并成一条**，每期独立对齐本期字幕生成 1 条分段铺轨） | `chapter-progress-bar\run.cmd` | `chapter-progress-bar\AGENT.md` |
 | 空镜/动效轨回填剪映、草稿结构校验、更新 `交付清单.json` | `python scripts\draft_compose.py` | `scripts\README.md` |
 | 交付看板核验（读取 `交付清单.json` + SHA-256） | `cut-workbench-dashboard`（`/api/cut-workbench/dashboard-v3`） | `cut-workbench-dashboard\README.md` |
 

@@ -197,7 +197,7 @@ function buildBeatMarkup(beat, idx) {
   if (beat.layout === 'cross_overlap') {
     return `
     <div class="beat" id="${id}">
-      <div class="co-watermark sh-soft safe-box" id="${id}_wm">${esc(beat.watermark)}</div>
+      <div class="co-watermark safe-box" id="${id}_wm">${esc(beat.watermark)}</div>
       <div class="co-cross sh-hard safe-box" id="${id}_cross">${esc(beat.cross_phrase)}</div>
       <div class="co-punch-wrap safe-box" id="${id}_punch">
         <span class="co-punch-pre sh-hard">${esc(beat.punch_prefix)}</span><span class="co-punch-hero sh-hard">${esc(beat.punch_hero)}</span>
@@ -265,15 +265,15 @@ function buildHtml(beatsWithSchedule) {
   /* Generous safe padding box prevents clip-path from EVER slicing descenders (g/μ/y), italic overhang, or drop shadows */
   .safe-box { padding: 28px 52px 40px 28px; margin: -28px -52px -40px -28px; overflow: visible; }
 
-  /* LAYOUT 1: cross_overlap */
-  .co-watermark { position: absolute; left: 64px; top: 195px; font-weight: 900; font-size: 260px; line-height: 1.25; color: rgba(255, 245, 137, 0.28); letter-spacing: 0.04em; transform-origin: left center; }
+  /* LAYOUT 1: cross_overlap — NEVER put dark text-shadow on semi-transparent watermark (causes muddy brown/black bleed over light footage!) */
+  .co-watermark { position: absolute; left: 64px; top: 195px; font-weight: 900; font-size: 260px; line-height: 1.25; color: rgba(255, 245, 137, 0.36); text-shadow: 0 0 28px rgba(255, 245, 137, 0.22); letter-spacing: 0.04em; white-space: nowrap; transform-origin: left center; }
   .co-cross { position: absolute; left: 108px; top: 312px; font-weight: 900; font-size: 74px; line-height: 1.32; color: #FFFFFF; letter-spacing: 0.08em; font-style: italic; white-space: nowrap; }
   .co-punch-wrap { position: absolute; right: 78px; top: 472px; display: flex; align-items: baseline; white-space: nowrap; transform-origin: right center; }
-  .co-punch-pre { font-weight: 400; font-size: 56px; line-height: 1.32; color: #FFFFFF; letter-spacing: 0.06em; }
+  .co-punch-pre { font-weight: 600; font-size: 56px; line-height: 1.32; color: #FFFFFF; letter-spacing: 0.06em; }
   .co-punch-hero { font-weight: 900; font-size: 138px; line-height: 1.28; color: ${ACCENT}; margin-left: 8px; }
 
   /* LAYOUT 2: staircase_stagger */
-  .ss-bgnum { position: absolute; left: 56px; top: 365px; font-weight: 900; font-size: 270px; line-height: 1.22; color: rgba(255, 255, 255, 0.14); font-style: italic; transform-origin: left center; }
+  .ss-bgnum { position: absolute; left: 56px; top: 365px; font-weight: 900; font-size: 270px; line-height: 1.22; color: rgba(255, 255, 255, 0.24); text-shadow: 0 0 24px rgba(255, 255, 255, 0.14); font-style: italic; white-space: nowrap; transform-origin: left center; }
   .ss-vert { position: absolute; right: 64px; top: 215px; writing-mode: vertical-rl; font-weight: 300; font-size: 40px; line-height: 1.3; color: ${ACCENT}; letter-spacing: 0.34em; }
   .ss-step1 { position: absolute; left: 82px; top: 235px; display: flex; align-items: baseline; white-space: nowrap; transform-origin: left center; }
   .ss-small { font-weight: 400; font-size: 52px; line-height: 1.32; color: #FFFFFF; letter-spacing: 0.06em; }
@@ -289,7 +289,7 @@ function buildHtml(beatsWithSchedule) {
   .ve-sub { font-weight: 300; font-size: 44px; line-height: 1.32; color: rgba(255, 255, 255, 0.84); letter-spacing: 0.22em; padding-left: 4px; white-space: nowrap; }
 
   /* LAYOUT 4: surround_scatter */
-  .sc-wm { position: absolute; left: 0; top: 205px; width: 1080px; text-align: center; font-weight: 900; font-size: 205px; line-height: 1.25; color: rgba(255, 255, 255, 0.13); letter-spacing: 0.08em; transform-origin: center center; }
+  .sc-wm { position: absolute; left: 0; top: 205px; width: 1080px; text-align: center; font-weight: 900; font-size: 205px; line-height: 1.25; color: rgba(255, 255, 255, 0.22); text-shadow: 0 0 24px rgba(255, 255, 255, 0.14); letter-spacing: 0.08em; white-space: nowrap; transform-origin: center center; }
   .sc-tilt { position: absolute; left: 82px; top: 235px; font-weight: 900; font-size: 94px; line-height: 1.32; color: ${ACCENT}; letter-spacing: 0.04em; transform-origin: left center; white-space: nowrap; }
   .sc-stat-wrap { position: absolute; right: 144px; top: 412px; display: flex; align-items: baseline; white-space: nowrap; transform-origin: right center; }
   .sc-num { font-weight: 900; font-size: 168px; line-height: 1.28; color: ${ACCENT}; letter-spacing: -0.03em; }
@@ -413,15 +413,18 @@ ${beatsHtml}
     BEATS.forEach((beat, idx) => {
       const id = 'beat_' + idx;
       if (beat.layout === 'cross_overlap') {
+        fitWidth($(id + '_wm'), 940);
         fitWidth($(id + '_cross'), 890);
         fitWidth($(id + '_punch'), 900);
       } else if (beat.layout === 'staircase_stagger') {
+        fitWidth($(id + '_bgnum'), 920);
         fitWidth($(id + '_s1'), 760); // Leave >=140px clean clearance before right vertical edge!
         fitWidth($(id + '_s2'), 740);
       } else if (beat.layout === 'vertical_edge_split') {
         fitWidth($(id + '_cur'), 720);
         fitWidth($(id + '_sub'), 720);
       } else if (beat.layout === 'surround_scatter') {
+        fitWidth($(id + '_wm'), 960);
         fitWidth($(id + '_tilt'), 880);
         fitWidth($(id + '_stat'), 760);
         fitWidth($(id + '_lower'), 940);

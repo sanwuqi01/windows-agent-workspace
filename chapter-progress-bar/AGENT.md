@@ -54,14 +54,15 @@ $py = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\depende
 cd F:\agent\chapter-progress-bar
 ```
 
-1. **最终字幕时码**：优先用剪映草稿的基础字幕轨
+1. **最终字幕时码（合并草稿铁律：按期独立生成！）**：
+   - **合并剪映草稿（多条独立成片首尾接龙）严禁只生成 1 条横跨多期的总进度条！** 必须按每期各自的字幕与时长**分别独立生成 1 条五段章节进度条 MP4**（例如 3 期合并草稿 → 生成 3 条独立进度条 MP4，按各自起止时间分段铺在同一条 `章节进度条` 轨上），确保每期单独导出时都有自己完整的 5 段进度条。
+   - 优先直接使用每期粗剪/终稿独立的 `*.srt`；若从合并草稿提取，请按单期时间范围切片。
    ```powershell
-   & $py chapter_bar.py srt-from-draft "<草稿目录>\draft_content.json" --out outputs\real\final.srt
+   & $py chapter_bar.py srt-from-draft "<单期草稿目录>\draft_content.json" --out outputs\real\final.srt
    ```
    - 工具取「段数最多的文字轨」＝基础字幕；重点词轨段数少，不要用。
-   - 合并草稿要切片：`--max-duration <本期结束秒>`。
    - 草稿被剪映打开过会加密（文件头不是 `{`），工具会拒绝并提示换源草稿。
-   - 已有 `*.srt` 就直接用。
+   - 已有单期 `*.srt` 就直接用。
 2. **`chapters.json`**：参照 `examples/demo16s/chapters.json` 的结构手写；`source.subtitle` / `source.transcript`
    写相对路径，`source.duration` 写成片真实时长，`source.note` 记清来源（哪个打标任务、哪份草稿）。
 3. **`style.json`**：从 `examples/demo16s/style.json` 复制一份改色号/字号即可；**不要**在这里写时码。

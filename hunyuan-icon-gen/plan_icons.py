@@ -95,7 +95,7 @@ def plan_icons_from_text(
                 "matched_keywords": hits,
                 "visual_subject": visual_subject,
                 "prompt": prompt,
-                "cloud_storage_path": f"{TOKENS['storage_isolation']['cloud_storage_prefix']}{sid}/{concept_id}_{seed}.png",
+                "cloud_storage_path": f"{TOKENS['storage_isolation']['cloud_storage_prefix']}{concept_id}_{seed}.jpg",
                 "cloudbase_request": {
                     "model": TOKENS["model"],
                     "size": TOKENS["size"],
