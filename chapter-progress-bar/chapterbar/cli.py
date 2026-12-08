@@ -147,7 +147,7 @@ def _render_once(args, plan, style, out_path: Path, *, start: float, end: float)
     renderer = BarRenderer(style, plan)
     end = min(end, renderer.duration)
     frames = renderer.frames_between(start, end)
-    expected = max(0, min(renderer.frame_count, int(end * style.fps)) - max(0, int(start * style.fps)))
+    expected = max(0, min(renderer.frame_count, int(round(end * style.fps))) - max(0, int(round(start * style.fps))))
     out = mp4.encode(
         (frame for _, _, frame in frames),
         width=style.width,

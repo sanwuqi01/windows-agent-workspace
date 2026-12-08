@@ -370,8 +370,8 @@ class BarRenderer:
 
     def frames_between(self, start: float, end: float) -> Iterator[tuple[int, float, Image.Image]]:
         """只渲染 [start, end) 区间（短动画预览用），帧号仍按全片计算，进度与全片一致。"""
-        first = max(0, int(start * self.style.fps))
-        last = min(self.frame_count, int(end * self.style.fps))
+        first = max(0, int(round(start * self.style.fps)))
+        last = min(self.frame_count, int(round(end * self.style.fps)))
         for frame_index in range(first, last):
             t = self.frame_time(frame_index)
             yield frame_index, t, self.render(t)

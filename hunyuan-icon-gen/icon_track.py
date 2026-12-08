@@ -41,10 +41,25 @@ def px_to_jianying_transform(x_px: float, y_px: float) -> tuple[float, float]:
     return tx, ty
 
 
+EXCLUDED_RUNTIME_TOP_DIRS = {
+    "广济医疗-医生IP-打标素材",
+    "广济-医生IP-原素材",
+    "广济-医生IP-终稿",
+    "广济-医生IP-代码动效",
+    "音效库",
+}
+
+
 def _assert_outside_repo(path: Path) -> None:
     resolved = path.resolve()
     repo_root = MODULE_DIR.parent.resolve()
     if resolved == repo_root or repo_root in resolved.parents:
+        try:
+            rel = resolved.relative_to(repo_root)
+            if rel.parts and rel.parts[0] in EXCLUDED_RUNTIME_TOP_DIRS:
+                return
+        except ValueError:
+            pass
         raise ValueError(f"严禁将图标缓存写入代码仓库目录：{resolved}")
 
 

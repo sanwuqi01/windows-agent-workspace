@@ -1,0 +1,30 @@
+"""Unified CLI dispatcher for hunyuan-icon-gen (avoids Windows batch shift/%* pitfalls)."""
+from __future__ import annotations
+
+import sys
+
+import icon_track
+import plan_icons
+import remove_bg
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args:
+        sys.stderr.write("Usage: cli.py <plan|generate|alpha|inject> ...\n")
+        return 1
+    sub, rest = args[0].lower(), args[1:]
+    if sub == "plan":
+        return plan_icons.main(rest)
+    if sub == "alpha":
+        return remove_bg.main(rest)
+    if sub == "generate":
+        return icon_track.main(["generate", *rest])
+    if sub == "inject":
+        return icon_track.main(rest)
+    sys.stderr.write(f"Unknown subcommand: {args[0]} (expected plan|generate|alpha|inject)\n")
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
