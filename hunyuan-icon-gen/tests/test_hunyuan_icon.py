@@ -759,6 +759,41 @@ class PlacementRegressionTests(unittest.TestCase):
             self.assertTrue(verified["ok"], verified)
             self.assertEqual(verified["duration_us"], 11_000_000)
 
+    def test_missing_segment_render_index_ignores_main_track_render_index(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            image = root / "icon.png"
+            image.write_bytes(png_bytes())
+            draft = new_draft(root / "draft.json", 11_000_000)
+            data = read_json(draft)
+            main = data["tracks"][0]
+            main["render_index"] = 150
+            del main["segments"][0]["render_index"]
+            main["segments"][0]["volume"] = 1
+            data["tracks"].append({
+                "name": "手工叠加", "type": "video", "segments": [{
+                    "material_id": "manual", "render_index": 120, "volume": 0,
+                    "target_timerange": {"start": 0, "duration": 5_000_000},
+                }],
+            })
+            data["materials"]["videos"].append({"id": "manual", "path": str(draft), "type": "video"})
+            write_json(draft, data)
+            verified = verify_draft(draft)
+            self.assertTrue(verified["ok"], verified)
+
+            plan = plan_icons.compile_icon_brief(brief(11, proposal(start=6, duration=3)))
+            plan["items"][0].update(source=str(image), already_transparent=True)
+            plan_file = write_json(root / "placements.json", plan)
+            self.assertEqual(cli.main(["inject", str(plan_file), "--draft", str(draft),
+                                       "--cache-dir", str(root / "cache")]), 0)
+            tracks = read_json(draft)["tracks"]
+            self.assertEqual(tracks[:2], data["tracks"])
+            segment, = tracks[2]["segments"]
+            self.assertEqual(segment["target_timerange"], {"start": 6_000_000, "duration": 3_000_000})
+            verified = verify_draft(draft)
+            self.assertTrue(verified["ok"], verified)
+            self.assertEqual(verified["duration_us"], 11_000_000)
+
     def test_decimal_json_and_cli_keep_original_numeric_boundaries(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

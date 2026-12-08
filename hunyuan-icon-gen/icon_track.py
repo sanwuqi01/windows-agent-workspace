@@ -11,6 +11,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable
 from contextlib import ExitStack
 from dataclasses import dataclass
 from decimal import Decimal
@@ -470,34 +471,70 @@ def _prune_managed_tracks(draft: dict) -> tuple[list, dict]:
     return retained, materials
 
 
+@dataclass
+class _VideoTrack:
+    intervals: list[tuple[int, int]]
+    layers: list[int | float]
+    muted: bool
+
+
+def _covers(coverage: Iterable[tuple[int, int]], intervals: list[tuple[int, int]]) -> bool:
+    """Check sorted intervals against the union of lower layers, as in draft_compose."""
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(coverage):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    i = 0
+    for start, end in intervals:
+        while i < len(merged) and merged[i][1] <= start:
+            i += 1
+        if i == len(merged) or merged[i][0] > start or merged[i][1] < end:
+            return False
+    return True
+
+
 def _draft_duration_s(draft: dict, *, strict: bool, required: bool) -> Decimal | None:
     declared = draft.get("duration")
     if "duration" in draft and (type(declared) is not int or declared < 0):
         raise ValueError("草稿 duration 必须是非负整数微秒")
-    spans = []
+    candidates = []
     for track in draft["tracks"]:
         if (track.get("type") != "video" or track.get("draft_compose_source") == "overlay"
                 or track.get("kinetic_typography_managed") is True
                 or any(str(track.get(key, "")).casefold() in {"空镜", "overlay"} for key in ("name", "id"))):
             continue
         intervals = []
-        for segment in track.get("segments", []):
+        segments = track.get("segments", [])
+        for segment in segments:
             time = segment.get("target_timerange", {})
             if not isinstance(time, dict):
                 continue
             start, duration = time.get("start"), time.get("duration")
             if type(start) is int and type(duration) is int and start >= 0 and duration > 0:
-                layer = segment.get("render_index", track.get("render_index", 0))
-                intervals.append((start, start + duration, layer if type(layer) in (int, float) else 0))
+                intervals.append((start, start + duration))
         if not intervals:
             continue
-        intervals.sort(key=lambda interval: interval[0])
-        start = end = intervals[0][0]
-        for left, right, _ in intervals:
+        layers = [segment.get("render_index", 0) for segment in segments]
+        if not all(type(layer) in (int, float) for layer in layers):
+            layers = []
+        muted = all(segment.get("volume") == 0 for segment in segments)
+        candidates.append(_VideoTrack(sorted(intervals), layers, muted))
+
+    spans = []
+    for track in candidates:
+        if track.muted and track.layers:
+            lower = (interval for other in candidates if other.layers and max(other.layers) < min(track.layers)
+                     for interval in other.intervals)
+            if _covers(lower, track.intervals):
+                continue
+        start = end = track.intervals[0][0]
+        for left, right in track.intervals:
             if left > end:
                 break
             end = max(end, right)
-        spans.append((start, min(layer for _, _, layer in intervals), end))
+        spans.append((start, min(track.layers, default=0), end))
 
     # The first base video track can be followed by episode tracks laid end to end.
     # Other overlapping tracks cannot extend the main timeline.
