@@ -411,8 +411,8 @@ def generate_icons_via_http(
     return {"provider": "cloudbase_http", "count": len(results), "icons": results}
 
 
-def _segment_refs(track: dict, *, require_material: bool = False) -> set[str]:
-    refs = set()
+def _segment_refs(track: dict, *, require_material: bool = False) -> tuple[set[str], set[str]]:
+    primary_refs, extra_refs = set(), set()
     name = track.get("name") or track.get("id") or "?"
     segments = track.get("segments", [])
     if not isinstance(segments, list):
@@ -429,29 +429,18 @@ def _segment_refs(track: dict, *, require_material: bool = False) -> set[str]:
             raise ValueError(f"{field}.material_id 必须是字符串")
         if not isinstance(extra, list) or any(not isinstance(ref, str) or not ref for ref in extra):
             raise ValueError(f"{field}.extra_material_refs 必须是非空素材 ID 的数组")
-        refs.update(extra)
+        extra_refs.update(extra)
         if material:
-            refs.add(material)
-    return refs
+            primary_refs.add(material)
+    return primary_refs, extra_refs
 
 
-def _prune_managed_tracks(draft: dict) -> tuple[list, dict]:
-    tracks = draft.setdefault("tracks", [])
-    materials = draft.setdefault("materials", {})
-    if not isinstance(tracks, list) or any(not isinstance(track, dict) for track in tracks):
-        raise ValueError("草稿 tracks 必须是轨道对象数组")
-    if not isinstance(materials, dict):
-        raise ValueError("草稿 materials 必须是对象")
-    removed_refs, retained_refs = set(), set()
-    retained = []
-    for track in tracks:
-        if track.get("hunyuan_icon_managed") is True:
-            removed_refs.update(_segment_refs(track))
-        else:
-            retained.append(track)
-            retained_refs.update(_segment_refs(track, require_material=track.get("type") in ("video", "audio")))
+def _material_ids(materials: dict) -> set[str]:
+    return {row["id"] for rows in materials.values() if isinstance(rows, list)
+            for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)}
 
-    unreferenced = removed_refs - retained_refs
+
+def _prune_materials(materials: dict, unreferenced: set[str]) -> None:
     for kind in ("videos", "speeds"):
         if kind in materials:
             rows = materials[kind]
@@ -459,16 +448,36 @@ def _prune_managed_tracks(draft: dict) -> tuple[list, dict]:
                 raise ValueError(f"草稿 materials.{kind} 必须是素材对象数组")
             materials[kind] = [row for row in rows if row.get("id") not in unreferenced]
 
-    existing_ids = {
-        row["id"]
-        for rows in materials.values() if isinstance(rows, list)
-        for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
-    }
-    dangling = retained_refs - existing_ids
-    if dangling:
-        raise ValueError(f"保留轨道存在悬空素材引用：{', '.join(sorted(dangling))}")
+
+def _prune_managed_tracks(draft: dict) -> tuple[list, dict, int]:
+    tracks = draft.setdefault("tracks", [])
+    materials = draft.setdefault("materials", {})
+    if not isinstance(tracks, list) or any(not isinstance(track, dict) for track in tracks):
+        raise ValueError("草稿 tracks 必须是轨道对象数组")
+    if not isinstance(materials, dict):
+        raise ValueError("草稿 materials 必须是对象")
+    retained = []
+    removed_refs, retained_primary_refs, retained_extra_refs = set(), set(), set()
+    for track in tracks:
+        managed = track.get("hunyuan_icon_managed") is True
+        primary_refs, extra_refs = _segment_refs(track, require_material=not managed)
+        if managed:
+            removed_refs.update(primary_refs | extra_refs)
+        else:
+            retained.append(track)
+            retained_primary_refs.update(primary_refs)
+            retained_extra_refs.update(extra_refs)
+    preexisting_dangling_extra = retained_extra_refs - _material_ids(materials)
+    _prune_materials(materials, removed_refs - retained_primary_refs - retained_extra_refs)
+    existing_ids_after = _material_ids(materials)
+    dangling_primary = retained_primary_refs - existing_ids_after
+    if dangling_primary:
+        raise ValueError(f"保留轨道存在悬空素材引用 material_id：{', '.join(sorted(dangling_primary))}")
+    new_dangling_extra = retained_extra_refs - existing_ids_after - preexisting_dangling_extra
+    if new_dangling_extra:
+        raise ValueError(f"清理引入新的悬空素材引用 extra_material_refs：{', '.join(sorted(new_dangling_extra))}")
     draft["tracks"] = retained
-    return retained, materials
+    return retained, materials, len(preexisting_dangling_extra)
 
 
 @dataclass
@@ -583,7 +592,7 @@ def inject_icon_track(
         raise ValueError("icon_placements 缺少有效 items 数组")
 
     original_tracks = draft.get("tracks", [])
-    tracks, materials = _prune_managed_tracks(draft)
+    tracks, materials, preexisting_dangling = _prune_managed_tracks(draft)
     removed_managed_tracks = len(tracks) != len(original_tracks)
     duration = _draft_duration_s(draft, strict=strict, required=strict and bool(items)) if items or strict else None
     min_gap, max_count = Decimal(0), 8
@@ -687,7 +696,7 @@ def inject_icon_track(
         })
 
     if new_segments:
-        tracks.append({
+        track = {
             "id": str(uuid.uuid4()).upper(),
             "type": "video",
             "name": TRACK_NAME,
@@ -696,7 +705,12 @@ def inject_icon_track(
             "segments": new_segments,
             "hunyuan_icon_managed": True,
             "draft_compose_source": "overlay",
-        })
+        }
+        primary_refs, speed_refs = _segment_refs(track, require_material=True)
+        if (primary_refs - _material_ids({"videos": materials["videos"]})
+                or speed_refs - _material_ids({"speeds": materials["speeds"]})):
+            raise ValueError("新增图标存在悬空素材引用 material_id 或 speed")
+        tracks.append(track)
 
     shared_cache_warnings = []
     if new_segments or removed_managed_tracks or target != draft_content_path:
@@ -707,6 +721,7 @@ def inject_icon_track(
     return {
         "track_name": TRACK_NAME, "render_index": RENDER_INDEX, "count": len(manifest_items),
         "items": manifest_items, "shared_cache_warnings": shared_cache_warnings,
+        "preexisting_dangling_extra_refs": preexisting_dangling,
     }
 
 

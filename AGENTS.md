@@ -19,13 +19,14 @@
 | 腾讯混元 v3 口播图标（动态密度、空镜与重拍避让、跨期缓存、512px RGBA） | `hunyuan-icon-gen\run.cmd compile` → `inject --auto-generate --shared-cache` | `hunyuan-icon-gen\AGENT.md` · `hunyuan-icon-gen\tokens.json` |
 | 五段章节进度条窄条 MP4（**严禁多期合并成一条**，每期独立对齐本期字幕生成 1 条分段铺轨） | `chapter-progress-bar\run.cmd` | `chapter-progress-bar\AGENT.md` |
 | 医生人名条，输出透明 RGBA PNG，铺独立轨 `render_index=11200`，用 `avoid_ranges` 联动图标避让 | `namebar\run.cmd` | `namebar\AGENT.md` |
-| 空镜/动效轨回填剪映、草稿结构校验、更新 `交付清单.json` | `python scripts\draft_compose.py` | `scripts\README.md` |
+| 空镜回填剪映、草稿结构校验、更新 `交付清单.json` | `python scripts\draft_compose.py overlay --render-index 10000 ...` / `verify-draft` / `ledger` | `scripts\README.md` |
 | 交付看板核验（读取 `交付清单.json` + SHA-256） | `cut-workbench-dashboard`（`/api/cut-workbench/dashboard-v3`） | `cut-workbench-dashboard\README.md` |
 
 ## 2. 广济医生 IP 固定串联顺序
 
-`① batch_intake 入库 → ② tagging 打标 → ③ talking-head 单期口播（重点词+音效） → ④ 定标题改名（2–12字） → ⑤ 封面 / 筷子空镜（--kuaizi-only）/ 章节条 / 医生人名条（旧版代码动效已停用） → ⑥ draft_compose 回填与校验 → ⑦ 合并并登记单一终稿 + 更新交付清单.json`
+`① batch_intake 入库 → ② tagging 打标 → ③ talking-head 单期口播（重点词+音效） → ④ 定标题改名（2–12字） → ⑤ 并行生成素材 → ⑥ 按层序串行回填草稿并校验 → ⑦ 合并并登记单一终稿 + 更新交付清单.json`
 
+- 第 ⑤ 步可并行生成封面、筷子 AI 空镜（`--kuaizi-only`）、章节条和医生人名条等素材。第 ⑥ 步严格按底到顶串行回填，依次执行 `draft_compose.py overlay --render-index 10000`（AI 空镜）→ `chapter-progress-bar` 章节条成品（`overlay --render-index 11000 --track-name 章节进度条`）→ `namebar inject`（11200）→ `hunyuan-icon-gen inject`（11500）→ `kinetic-typography` 视频成品（`overlay --render-index 12000 --track-name 纯文字排版`）。每次从最新草稿副本继续回填，完成后运行 `draft_compose.py verify-draft`。
 - 生产入口统一在 `F:\agent\`；`E:\广济工作台` 为只读历史备份，禁止写入。
 - 粗剪前用 `asr_audit.py` 检查转写，发现幻觉时先核对对应时段。粗剪后用 `verify_cut_semantics.py` 核对必留句、必删句和字幕护栏。多期证据须在计划中逐期绑定，或按计划顺序传入文件并为每期声明 `id` / `cut_id`。未绑定的证据须由传入文件名或真实目标文件名明确标明所属期，任一文件名命中其他期即拦截。同一期主副识别及不同期的所有角色须使用独立文件。
 - 按回执的 `notes` 人工复听识别有分歧或有空档的片段。交付前用 `check-receipt` 核验通过的 `schema_version=2` 回执，复核各期 `cut_index`、`cut_id` 与证据绑定，并实时读取当前计划及各期磁盘证据、重算 SHA-256。旧版回执、期号缺失或不符、证据丢失或哈希变化时重新执行 `verify`。

@@ -203,7 +203,9 @@ def verify_draft(path: str | Path, base_dir: str | Path | None = None) -> dict:
 
 
 def overlay(draft_path: str | Path, clips_path: str | Path, out: str | Path,
-            track_name: str = "空镜", skip_process_check: bool = False) -> dict:
+            track_name: str = "空镜", skip_process_check: bool = False, *, render_index: int | None = None) -> dict:
+    if render_index is not None and type(render_index) is not int:
+        raise ValueError("render_index 必须为整数")
     assert_jianying_closed(skip_process_check)
     draft_path, out = Path(draft_path).resolve(), Path(out).resolve()
     draft = assert_unencrypted_draft(draft_path)
@@ -247,8 +249,10 @@ def overlay(draft_path: str | Path, clips_path: str | Path, out: str | Path,
     tracks = draft["tracks"]
     materials = draft.setdefault("materials", {}).setdefault("videos", [])
     segments = []
-    layer = max((segment.get("render_index", 0) for track in tracks if track.get("type") == "video"
-                 for segment in track["segments"]), default=0) + 1
+    layer = render_index
+    if layer is None:
+        layer = max((segment.get("render_index", 0) for track in tracks if track.get("type") == "video"
+                     for segment in track["segments"]), default=0) + 1
     for media, start, duration, label in entries:
         mid, sid = uuid.uuid4().hex, uuid.uuid4().hex
         materials.append({"id": mid, "path": str(media), "type": "video", "material_name": label,
@@ -264,7 +268,7 @@ def overlay(draft_path: str | Path, clips_path: str | Path, out: str | Path,
         staged = Path(staging) / "draft"
         shutil.copytree(source_dir, staged)
         target = staged / draft_path.name
-        target.write_text(json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8")
+        target.write_text(json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
         result = verify_draft(target, staged)
         if not result["ok"]:
             raise ValueError("输出草稿校验失败：" + "; ".join(result["problems"]))
@@ -369,6 +373,7 @@ def main(argv: list[str] | None = None) -> int:
     for flag in ("draft", "clips", "out"):
         ov.add_argument("--" + flag, required=True)
     ov.add_argument("--track-name", default="空镜", help="空镜轨名称（默认：空镜）。自定义名称同样写入空镜来源标记。")
+    ov.add_argument("--render-index", type=int, help="指定视频层序。生产 AI 空镜用 10000，省略时取现有视频层最高值加一。")
     ov.add_argument("--skip-process-check", action="store_true")
     led = sub.add_parser("ledger")
     for flag in ("batch-dir", "subject", "episode", "dst"):
@@ -383,7 +388,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, ensure_ascii=False) if args.json else (f"通过，时长 {result['duration_us']} 微秒，SHA-256 {result['sha256']}" if result["ok"] else "\n".join(result["problems"])))
             return 0 if result["ok"] else 1
         if args.command == "overlay":
-            result = overlay(args.draft, args.clips, args.out, args.track_name, args.skip_process_check)
+            result = overlay(args.draft, args.clips, args.out, args.track_name, args.skip_process_check,
+                             render_index=args.render_index)
         else:
             result = update_ledger(args.batch_dir, args.subject, args.episode, args.dst,
                                    [item for group in args.set for item in group], args.add_shot, args.reviewer)

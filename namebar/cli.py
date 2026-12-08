@@ -15,7 +15,7 @@ from namebar import (
     select_style, validate_spec, write_preview, write_render,
 )
 from namebar_track import inject_namebar_track
-from paths import assert_external_path, same_path
+from paths import assert_external_path, assert_input_file, same_path
 
 
 def _path(value: str) -> Path:
@@ -29,6 +29,7 @@ def _spec_value(args) -> dict:
         return fields
     if fields:
         raise ValueError("--spec 与 --name / --org / --title / --preset / --order 请择一使用")
+    assert_input_file(args.spec)
     return json.loads(args.spec.read_text(encoding="utf-8"))
 
 
@@ -42,6 +43,7 @@ def _inject(args) -> dict:
     if args.manifest is not None:
         if any(value is not None for value in (args.png, args.start_s, args.duration_s)):
             raise ValueError("--manifest 与 --png / --start-s / --duration-s 请择一使用")
+        assert_input_file(args.manifest)
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"), parse_float=Decimal)
         base = args.manifest.parent
     else:
@@ -51,11 +53,8 @@ def _inject(args) -> dict:
             {"png": str(args.png), "start_s": args.start_s, "duration_s": args.duration_s},
         ]}
         base = Path.cwd()
-    _protect_inputs(args.out or args.draft, args.manifest)
-    if args.export_avoid_ranges:
-        _protect_inputs(args.export_avoid_ranges, args.manifest)
     return inject_namebar_track(args.draft, manifest, manifest_base=base, output_path=args.out,
-                                avoid_path=args.export_avoid_ranges)
+                                avoid_path=args.export_avoid_ranges, manifest_path=args.manifest)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -83,8 +82,8 @@ def main(argv: list[str] | None = None) -> int:
     inject.add_argument("--png", type=_path)
     inject.add_argument("--start-s")
     inject.add_argument("--duration-s")
-    inject.add_argument("--out", "--output", type=_path, help="留空则原子替换 --draft")
-    inject.add_argument("--export-avoid-ranges", type=_path)
+    inject.add_argument("--out", "--output", type=_path, help="输出 .json，留空则原子替换 --draft")
+    inject.add_argument("--export-avoid-ranges", type=_path, help="输出避让 .json")
     args = parser.parse_args(argv)
     try:
         if args.command == "list-styles":

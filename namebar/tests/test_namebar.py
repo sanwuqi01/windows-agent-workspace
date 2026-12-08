@@ -18,6 +18,7 @@ MODULE = ROOT / "namebar"
 sys.path.insert(0, str(MODULE))
 
 import namebar
+import namebar_track
 from namebar_track import inject_namebar_track
 import paths
 
@@ -164,6 +165,51 @@ class RenderTests(NamebarTestCase):
         write_json(path, custom)
         self.cli("check", *DOCTOR_ARGS, "--style-file", path, error="logo")
 
+    def test_text_color_must_differ_from_its_background(self):
+        for preset, color in (("horizontal_white", "#ffffff"), ("horizontal_white", "white"),
+                              ("horizontal_duotone", "ink")):
+            for key in ("name", "details"):
+                with self.subTest(preset=preset, color=color, key=key):
+                    style = read_json(MODULE / "styles" / f"{preset}.json")
+                    style[key]["color"] = color
+                    path = write_json(self.work / "style.json", style)
+                    self.cli("check", *DOCTOR_ARGS, "--style-file", path, error=f"{key}.color")
+
+    def test_control_characters_rejected_before_trimming_spaces(self):
+        for field in ("name", "org", "title"):
+            for value in ("\n李明", "李明\t", "李明\x1f", "李\r明", "李明\u2028", "\u2029李明"):
+                with self.subTest(field=field, value=value):
+                    with self.assertRaisesRegex(ValueError, f"{field}.*控制字符"):
+                        namebar.validate_spec({**DOCTOR, field: value})
+        self.assertEqual(namebar.validate_spec({**DOCTOR, "name": " \u3000李明\u3000 "}).name, "李明")
+
+    def test_input_ancestor_symlinks_rejected(self):
+        inputs = self.work / "inputs"
+        inputs.mkdir()
+        link = self.work / "redirect"
+        self.symlink(link, inputs, directory=True)
+        write_json(inputs / "spec.json", DOCTOR)
+        (inputs / "style.json").write_bytes((MODULE / "styles" / "horizontal_white.json").read_bytes())
+        (inputs / "font.otf").write_bytes(b"fixture")
+        Image.new("RGB", (8, 8)).save(inputs / "bg.png")
+        output = self.work / "preview.png"
+        self.cli("check", "--spec", link / "spec.json", error="符号链接")
+        self.cli("check", *DOCTOR_ARGS, "--style-file", link / "style.json", error="符号链接")
+        self.cli("preview", *DOCTOR_ARGS, "--bg", link / "bg.png", "--out", output, error="符号链接")
+        for weight in ("heavy", "regular"):
+            self.cli("check", *DOCTOR_ARGS, f"--font-{weight}", link / "font.otf", error="符号链接")
+        self.assertFalse(output.exists())
+
+    def test_fixed_brand_logo_symlink_rejected(self):
+        # Exercise the fixed path in a temporary module directory without modifying the source logo.
+        assets = self.work / "assets"
+        assets.mkdir()
+        style = namebar.select_style("horizontal_white")
+        heavy, regular = namebar.resolve_font("heavy"), namebar.resolve_font("regular")
+        self.symlink(assets / "logo.png", MODULE / "assets" / "logo.png")
+        with patch.object(namebar, "MODULE_DIR", self.work), self.assertRaisesRegex(ValueError, "符号链接"):
+            namebar.render_image(namebar.validate_spec(DOCTOR), style, heavy, regular)
+
     def test_preview_composites_background_into_png_and_jpeg(self):
         bg = self.work / "bg.png"
         Image.new("RGB", (32, 20), (9, 40, 95)).save(bg)
@@ -237,7 +283,7 @@ class InjectTests(NamebarTestCase):
         tail = self.work / "tail.png"
         Image.new("RGB", (20, 20), "white").save(tail)
         self.png = self.work / "namebar.png"
-        Image.new("RGBA", (24, 30), (4, 9, 8, 13)).save(self.png)
+        Image.new("RGBA", (1080, 1920), (4, 9, 8, 13)).save(self.png)
         self.draft = self.work / "draft_content.json"
         self.avoid = self.work / "namebar_avoid.json"
 
@@ -380,8 +426,8 @@ class InjectTests(NamebarTestCase):
         length, = struct.unpack_from(">I", data, 33)
         bad_crc = bytearray(data)
         bad_crc[33 + 8 + length] ^= 1
-        header = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
-        idat = chunk(b"IDAT", zlib.compress(b"\0\xff\xff\xff\xff")[:-2])
+        header = chunk(b"IHDR", struct.pack(">IIBBBBB", 1080, 1920, 8, 6, 0, 0, 0))
+        idat = chunk(b"IDAT", zlib.compress(bytes((1 + 1080 * 4) * 1920))[:-2])
         truncated = b"\x89PNG\r\n\x1a\n" + header + idat + chunk(b"IEND", b"")
         for content, error in ((b"corrupt", "identify image"), (bad_crc, "CRC32"), (truncated, "IDAT 数据截断")):
             with self.subTest(error=error):
@@ -391,6 +437,44 @@ class InjectTests(NamebarTestCase):
         self.single(error="RGBA")
         self.assertEqual(self.draft.read_bytes(), original)
         self.assertFalse(self.avoid.exists())
+
+    def test_inject_rejects_tiny_cropped_and_animated_png(self):
+        original = self.draft.read_bytes()
+        tiny = self.work / "tiny.png"
+        Image.new("RGBA", (1, 1)).save(tiny)
+        cropped = self.work / "cropped.png"
+        self.cli("render", *DOCTOR_ARGS, "--crop", "--out", cropped)
+        for path in (tiny, cropped):
+            with self.subTest(path=path):
+                self.single(png=path, extra=("--export-avoid-ranges", self.avoid), error="全画布 PNG")
+        animated = self.work / "animated.png"
+        with Image.new("RGBA", (1080, 1920), "white") as first, Image.new("RGBA", first.size, "black") as second:
+            first.save(animated, save_all=True, append_images=[second], duration=100, loop=0)
+        with Image.open(animated) as image:
+            self.assertEqual(image.n_frames, 2)
+        self.single(png=animated, extra=("--export-avoid-ranges", self.avoid), error="禁止 APNG")
+        self.assertEqual(self.draft.read_bytes(), original)
+        self.assertFalse(self.avoid.exists())
+
+    def test_inject_accepts_both_canvas_sizes_with_adam7(self):
+        def chunk(kind, payload):
+            return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+
+        adam7_passes = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
+                        (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
+        for width, height in ((1080, 1920), (2160, 3840)):
+            for interlace in (0, 1):
+                with self.subTest(size=(width, height), interlace=interlace):
+                    passes = adam7_passes if interlace else ((0, 0, 1, 1),)
+                    count = sum((1 + 4 * len(range(x, width, dx))) * len(range(y, height, dy))
+                                for x, y, dx, dy in passes)
+                    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, interlace)
+                    self.png.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                                         + chunk(b"IDAT", zlib.compress(bytes(count))) + chunk(b"IEND", b""))
+                    self.single()
+                    row = read_json(self.draft)["materials"]["videos"][-1]
+                    self.assertEqual((row["width"], row["height"]), (width, height))
+                    self.verify()
 
     def test_output_guards_and_png_symlink_ancestors(self):
         original = self.draft.read_bytes()
@@ -405,7 +489,50 @@ class InjectTests(NamebarTestCase):
         direct = self.work / "file_link.png"
         self.symlink(direct, self.png)
         self.single(png=direct, error="符号链接")
+        manifest = self.manifest()
+        self.cli("inject", "--draft", self.draft, "--manifest", link / manifest.name, error="符号链接")
         self.assertEqual(self.draft.read_bytes(), original)
+
+    def test_json_outputs_protect_referenced_media_and_inputs(self):
+        main = self.work / "main.mov"
+        short = self.work / "short.mov"
+        held = self.work / "held-frame.json"
+        sticker = self.work / "sticker.json"
+        main.write_bytes(b"main mov bytes")
+        short.write_bytes(b"short mov bytes")
+        held.write_bytes((self.work / "tail.png").read_bytes())
+        sticker.write_bytes(held.read_bytes())
+        draft = read_json(self.draft)
+        draft["materials"]["videos"][0].update(path=main.name, local_path=short.name)
+        draft["materials"]["videos"][1].update(path=held.name)
+        draft["materials"]["stickers"] = [{"id": "sticker", "path": "resource://sticker", "local_path": sticker.name}]
+        write_json(self.draft, draft)
+        manifest = self.manifest({"png": self.png.name, "start_s": 0, "duration_s": 2})
+        protected = {path: path.read_bytes() for path in (main, short, held, sticker, manifest, self.png, self.draft)}
+        self.single(extra=("--export-avoid-ranges", short), error=".json")
+        self.single(extra=("--out", main), error=".json")
+        self.single(extra=("--export-avoid-ranges", held), error="草稿引用素材路径冲突")
+        self.single(extra=("--out", held.with_name("HELD-FRAME.JSON")), error="草稿引用素材路径冲突")
+        self.single(extra=("--out", sticker), error="草稿引用素材路径冲突")
+        self.single(extra=("--out", self.avoid, "--export-avoid-ranges", self.avoid), error="路径冲突")
+        for option in ("--out", "--export-avoid-ranges"):
+            self.cli("inject", "--draft", self.draft, "--manifest", manifest, option, manifest, error="路径冲突")
+        self.assertEqual({path: path.read_bytes() for path in protected}, protected)
+        self.assertFalse(self.avoid.exists())
+        self.single(extra=("--out", self.draft, "--export-avoid-ranges", self.work / "ranges.JSON"))
+        self.verify()
+
+    def test_json_output_rejects_hardlink_aliases(self):
+        for source, error in ((self.png, "路径冲突"), (self.draft, "别名路径冲突"),
+                              (self.work / "main.mp4", "草稿引用素材路径冲突")):
+            with self.subTest(source=source):
+                alias = self.work / "alias.json"
+                alias.hardlink_to(source)
+                raw = source.read_bytes()
+                self.single(extra=("--out", alias), error=error)
+                self.assertTrue(alias.samefile(source))
+                self.assertEqual((alias.read_bytes(), source.read_bytes()), (raw, raw))
+                alias.unlink()
 
     def test_failed_publication_restores_avoid_ranges_and_draft(self):
         raw = self.draft.read_bytes()
@@ -413,24 +540,126 @@ class InjectTests(NamebarTestCase):
         self.avoid.write_bytes(prior)
         original_replace = os.replace
 
+        manifest = {"schema_version": 1, "items": [{"png": str(self.png), "start_s": 1, "duration_s": 2}]}
+        initial_files = set(self.work.iterdir())
+        for locked, expected_order in ((self.draft, [self.draft]),
+                                       (self.avoid, [self.draft, self.avoid, self.draft])):
+            with self.subTest(locked=locked):
+                def replace(source, target):
+                    if target == locked:
+                        raise PermissionError(f"mock locked {locked.name}")
+                    original_replace(source, target)
+
+                with patch.object(paths.os, "replace", side_effect=replace) as calls:
+                    with self.assertRaisesRegex(PermissionError, f"locked {locked.name}"):
+                        inject_namebar_track(self.draft, manifest, avoid_path=self.avoid)
+                self.assertEqual([call.args[1] for call in calls.call_args_list], expected_order)
+                self.assertEqual(self.draft.read_bytes(), raw)
+                self.assertEqual(self.avoid.read_bytes(), prior)
+                self.assertEqual(set(self.work.iterdir()), initial_files)
+
+    def test_failed_publication_removes_new_output_directories(self):
+        out = self.work / "new-draft" / "nested" / "draft.json"
+        avoid = self.work / "new-ranges" / "nested" / "ranges.json"
+        original_replace = os.replace
+        originals = set(self.work.iterdir())
+        original = self.draft.read_bytes()
+        manifest = {"schema_version": 1, "items": [{"png": str(self.png), "start_s": 1, "duration_s": 2}]}
+        for locked in (out, avoid):
+            with self.subTest(locked=locked):
+                def replace(source, target):
+                    if target == locked:
+                        raise OSError("simulated publication failure")
+                    original_replace(source, target)
+
+                with patch.object(paths.os, "replace", side_effect=replace):
+                    with self.assertRaisesRegex(OSError, "publication failure"):
+                        inject_namebar_track(self.draft, manifest, output_path=out, avoid_path=avoid)
+                self.assertEqual(set(self.work.iterdir()), originals)
+                self.assertEqual(self.draft.read_bytes(), original)
+
+    def test_rollback_failure_reports_both_errors_and_preserves_recovery_copy(self):
+        original = self.draft.read_bytes()
+        self.avoid.write_bytes(b"old ranges")
+        original_replace = os.replace
+        originals = set(self.work.iterdir())
+        manifest = {"schema_version": 1, "items": [{"png": str(self.png), "start_s": 1, "duration_s": 2}]}
+
         def replace(source, target):
-            if target == self.draft:
-                raise PermissionError("mock locked draft")
+            if target == self.avoid:
+                raise PermissionError("avoid replacement blocked")
+            if source.name.startswith(".namebar-draft-backup-"):
+                raise PermissionError("draft rollback blocked")
             original_replace(source, target)
 
-        manifest = {"schema_version": 1, "items": [{"png": str(self.png), "start_s": 1, "duration_s": 2}]}
-        with patch.object(paths.os, "replace", side_effect=replace):
-            with self.assertRaisesRegex(PermissionError, "locked draft"):
-                inject_namebar_track(self.draft, manifest, avoid_path=self.avoid)
-        self.assertEqual(self.draft.read_bytes(), raw)
-        self.assertEqual(self.avoid.read_bytes(), prior)
+        with patch.object(paths.os, "replace", side_effect=replace), self.assertRaises(RuntimeError) as error:
+            inject_namebar_track(self.draft, manifest, avoid_path=self.avoid)
+        backup, = set(self.work.iterdir()) - originals
+        for detail in ("avoid replacement blocked", "draft rollback blocked", str(backup), str(self.draft), "重试"):
+            self.assertIn(detail, str(error.exception))
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertNotEqual(self.draft.read_bytes(), original)
+        self.assertEqual(self.avoid.read_bytes(), b"old ranges")
+        os.replace(backup, self.draft)
+        self.assertEqual(self.draft.read_bytes(), original)
 
-    def test_dangling_reference_and_invalid_draft_fail_before_writing(self):
+    def test_invalid_staged_avoid_never_publishes_draft(self):
+        manifest = {"schema_version": 1, "items": [{"png": str(self.png), "start_s": 1, "duration_s": 2}]}
+        out = self.work / "draft-copy" / self.draft.name
+        avoid = self.work / "ranges" / self.avoid.name
+        originals = set(self.work.iterdir())
+        encode = namebar_track._encoded
+        with patch.object(namebar_track, "_encoded", side_effect=lambda data: b'{}' if "ranges" in data else encode(data)):
+            with patch.object(paths.os, "replace") as replace:
+                with self.assertRaisesRegex(ValueError, "暂存避让清单校验失败"):
+                    inject_namebar_track(self.draft, manifest, output_path=out, avoid_path=avoid)
+                replace.assert_not_called()
+        self.assertEqual(set(self.work.iterdir()), originals)
+
+    def test_existing_dangling_subtitle_extra_refs_are_preserved(self):
         draft = read_json(self.draft)
-        draft["tracks"][2]["segments"][0]["extra_material_refs"] = ["nonexistent"]
+        subtitle = {"type": "text", "segments": [{"material_id": "caption", "extra_material_refs": ["old", "old"]}]}
+        draft["tracks"].append(subtitle)
+        draft["materials"]["texts"] = [{"id": "caption", "content": "保留字幕"}]
         write_json(self.draft, draft)
-        self.single(error="悬空素材引用")
-        del draft["tracks"][2]["segments"][0]["extra_material_refs"]
+        self.verify()
+        self.assertEqual(self.single()["preexisting_dangling_extra_refs"], 1)
+        result = read_json(self.draft)
+        self.assertEqual(result["tracks"][-2], subtitle)
+        segment, = managed(result)[0]["segments"]
+        self.assertIn(segment["material_id"], {row["id"] for row in result["materials"]["videos"]})
+        self.assertEqual(segment["extra_material_refs"], [row["id"] for row in result["materials"]["speeds"]])
+        self.verify()
+
+    def test_dangling_retained_primary_ref_fails_before_writing(self):
+        draft = read_json(self.draft)
+        draft["tracks"].append({"type": "text", "segments": [{"material_id": "missing"}]})
+        write_json(self.draft, draft)
+        original = self.draft.read_bytes()
+        self.single(error="悬空素材引用 material_id", extra=("--export-avoid-ranges", self.avoid))
+        self.assertEqual(self.draft.read_bytes(), original)
+        self.assertFalse(self.avoid.exists())
+
+    def test_cleanup_cannot_introduce_new_dangling_extra_ref(self):
+        self.single()
+        draft = read_json(self.draft)
+        shared, = managed(draft)[0]["segments"][0]["extra_material_refs"]
+        draft["tracks"][2]["segments"][0]["extra_material_refs"] = ["old", shared]
+        write_json(self.draft, draft)
+        original = self.draft.read_bytes()
+        prune = namebar_track._prune_materials
+
+        def faulty_prune(materials, unreferenced):
+            prune(materials, unreferenced | {shared})
+
+        with patch.object(namebar_track, "_prune_materials", side_effect=faulty_prune):
+            with self.assertRaisesRegex(ValueError, "新的悬空素材引用.*" + shared):
+                inject_namebar_track(self.draft, {"schema_version": 1, "items": []}, avoid_path=self.avoid)
+        self.assertEqual(self.draft.read_bytes(), original)
+        self.assertFalse(self.avoid.exists())
+
+    def test_invalid_draft_fails_before_writing(self):
+        draft = read_json(self.draft)
         draft["duration"] = 15_999_999
         write_json(self.draft, draft)
         original = self.draft.read_bytes()

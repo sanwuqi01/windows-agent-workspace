@@ -892,22 +892,79 @@ class DraftProtectionTests(unittest.TestCase):
             self.assertEqual(draft.read_bytes(), original)
             self.assertFalse((root / "cache").exists())
 
-    def test_dangling_primary_or_extra_ref_blocks_atomic_draft_write(self):
+    def test_existing_dangling_subtitle_extra_refs_are_preserved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            draft = new_draft(root / "draft.json", 11_000_000)
+            data = read_json(draft)
+            subtitle = {"type": "text", "segments": [{"material_id": "caption", "extra_material_refs": ["old", "old"]}]}
+            data["tracks"].append(subtitle)
+            data["materials"]["texts"] = [{"id": "caption", "content": "保留字幕"}]
+            write_json(draft, data)
+            self.assertTrue(verify_draft(draft)["ok"])
+            image = root / "icon.png"
+            image.write_bytes(png_bytes())
+            plan = write_json(root / "placements.json", {
+                "schema_version": 3, "items": [proposal(source=str(image), already_transparent=True)],
+            })
+            results = []
+            inject = icon_track.inject_icon_track
+
+            def capture_result(*args, **kwargs):
+                result = inject(*args, **kwargs)
+                results.append(result)
+                return result
+
+            with patch.object(icon_track, "inject_icon_track", side_effect=capture_result):
+                self.assertEqual(cli.main(["inject", str(plan), "--draft", str(draft),
+                                           "--cache-dir", str(root / "cache")]), 0)
+            self.assertEqual(results[0]["preexisting_dangling_extra_refs"], 1)
+            result = read_json(draft)
+            self.assertEqual(result["tracks"][1], subtitle)
+            segment, = result["tracks"][2]["segments"]
+            self.assertIn(segment["material_id"], {row["id"] for row in result["materials"]["videos"]})
+            self.assertEqual(segment["extra_material_refs"], [row["id"] for row in result["materials"]["speeds"]])
+            self.assertTrue(verify_draft(draft)["ok"])
+
+    def test_dangling_primary_ref_blocks_atomic_draft_write(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for segment, error in (
                 ({"material_id": "missing"}, "悬空素材引用.*missing"),
-                ({"material_id": "main", "extra_material_refs": ["missing"]}, "悬空素材引用.*missing"),
                 ({"material_id": ""}, "material_id 缺少素材引用"),
             ):
                 with self.subTest(segment=segment):
                     draft = write_json(root / "draft.json", {
-                        "tracks": [{"type": "video", "segments": [segment]}], "materials": {"videos": [{"id": "main"}]},
+                        "tracks": [{"type": "text", "segments": [segment]}], "materials": {"texts": [{"id": "caption"}]},
                     })
                     original = draft.read_bytes()
                     with self.assertRaisesRegex(ValueError, error):
                         icon_track.inject_icon_track(draft, {"schema_version": 3, "items": []}, cache_dir=root / "cache")
                     self.assertEqual(draft.read_bytes(), original)
+
+    def test_cleanup_cannot_introduce_new_dangling_extra_ref(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            draft = new_draft(root / "draft.json", 11_000_000)
+            data = read_json(draft)
+            data["tracks"][0]["segments"][0]["extra_material_refs"] = ["old", "shared_speed"]
+            data["tracks"].append({"hunyuan_icon_managed": True, "segments": [
+                {"material_id": "unused", "extra_material_refs": ["shared_speed"]},
+            ]})
+            data["materials"]["videos"].append({"id": "unused"})
+            data["materials"]["speeds"].append({"id": "shared_speed"})
+            write_json(draft, data)
+            original = draft.read_bytes()
+            prune = icon_track._prune_materials
+
+            def faulty_prune(materials, unreferenced):
+                prune(materials, unreferenced | {"shared_speed"})
+
+            with patch.object(icon_track, "_prune_materials", side_effect=faulty_prune):
+                with self.assertRaisesRegex(ValueError, "新的悬空素材引用.*shared_speed"):
+                    icon_track.inject_icon_track(draft, {"schema_version": 3, "items": []}, cache_dir=root / "cache")
+            self.assertEqual(draft.read_bytes(), original)
+            self.assertFalse((root / "cache").exists())
 
 
 class CacheRegressionTests(unittest.TestCase):

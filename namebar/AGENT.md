@@ -4,7 +4,7 @@
 
 ## 检查、渲染和预览
 
-从已核对的医生登记资料填写 `name`、`org`、`title`。姓名去首尾空白后须为 2–4 个有效字符，机构、职务各 1–12 字。缺字段、未登记、待补充、未知、待确认、待定、TBD、N/A、示例、测试医生等占位词都会被拦截。排版默认为 `org_first`，`title_first` 将职务放在机构之前。以下是字段格式，运行时请换成已核对的信息，并在期工作目录保存 UTF-8 JSON。
+从已核对的医生登记资料填写 `name`、`org`、`title`。程序先拒绝控制字符和换行等分隔符，再去除首尾半角和全角空格。姓名须为 2–4 个有效字符，机构、职务各 1–12 字。缺字段、未登记、待补充、未知、待确认、待定、TBD、N/A、示例、测试医生等占位词都会被拦截。排版默认为 `org_first`，`title_first` 将职务放在机构之前。以下是字段格式，运行时请换成已核对的信息，并在期工作目录保存 UTF-8 JSON。
 
 ```json
 {
@@ -25,7 +25,7 @@ namebar\run.cmd preview --spec "D:\本期\namebar_spec.json" --bg "D:\本期\口
 
 用 `--name`、`--org`、`--title` 和可选的 `--preset`、`--order` 时，省略 `--spec`。如需使用指定字体，可传 `--font-heavy` 或 `--font-regular`。Windows 先查用户和 Administrator 的本地字体目录，再查 `C:\Windows\Fonts`。macOS 依次查 `~/Library/Fonts` 和 `/Library/Fonts`。字体文件或所需字形缺失会报错。先运行 `check` 可读取实际字号和字体路径。
 
-渲染默认使用 1080×1920 RGBA PNG，`--2x` 输出 2160×3840。需要单独交付卡片时可用 `--crop` 裁至非零 alpha 边界，铺轨时使用保留版式坐标的全画布 PNG。预览用居中裁切适配背景图，支持 JPG 或 PNG，也可加 `--2x`。所有输出放在外部期工作目录，项目排除的运行时顶层目录也可用。路径和祖先须为实际目录或文件，禁止通过符号链接和 Windows 重解析点访问。
+渲染默认使用 1080×1920 RGBA PNG，`--2x` 输出 2160×3840。需要单独交付卡片时可用 `--crop` 裁至非零 alpha 边界。`inject` 只接受这两种全画布尺寸的 8-bit 静态 RGBA PNG，支持 Adam7。预览用居中裁切适配背景图，支持 JPG 或 PNG，也可加 `--2x`。所有输出放在外部期工作目录，项目排除的运行时顶层目录也可用。输入（含内置 logo）、输出及其祖先禁止使用符号链接和 Windows 重解析点。
 
 ## 风格与安全区
 
@@ -45,12 +45,14 @@ namebar\run.cmd preview --spec "D:\本期\namebar_spec.json" --bg "D:\本期\口
 
 - `card` 使用 `box`、`radius`、`fill`、`border_width`，描边大于零时需给出 `border`。
 - `logo` 使用 `center: [x, y]` 和 `diameter`。始终使用内置品牌素材和白、蓝两圈。
-- `name`、`details` 使用 `box`、`size`、`min_size`、`color`。竖排两者都需给出 `tracking`，姓名还需 `four_char_size`。
+- `name`、`details` 使用 `box`、`size`、`min_size`、`color`。文字颜色须与所在区域的卡片背景色不同。竖排两者都需给出 `tracking`，姓名还需 `four_char_size`。
 - `accent` 使用 `box` 与 `color`。横条可加 `split`，用 `width`、`fill`、`rule_width`、`rule_color` 定义左块及分隔线。
 
 ## 注入剪映与图标避让
 
-完全退出剪映，按工作区要求备份 `root_meta_info.json`。草稿首字节必须为 `{`。默认原子替换原 `draft_content.json`，也可用 `--out` 写出另一份草稿 JSON；跨目录时会将原有视频、音频的相对素材路径转换为绝对路径。
+完全退出剪映，按工作区要求备份 `root_meta_info.json`。草稿首字节必须为 `{`。默认原子替换原 `draft_content.json`，也可用 `--out` 写出另一份草稿。跨目录时会将原有视频、音频的相对素材路径转换为绝对路径。草稿输出和避让清单均须使用 `.json`，且各自使用独立路径，避开原草稿引用的素材、PNG 和注入清单。同时导出时，程序校验两份暂存文件后先发布草稿，再发布避让清单。若避让清单发布失败，程序回滚草稿。
+
+生产第 ⑤ 步可并行生成素材。第 ⑥ 步严格按底到顶串行回填，依次执行 `draft_compose.py overlay --render-index 10000`（AI 空镜）→ `chapter-progress-bar` 章节条成品（`overlay --render-index 11000 --track-name 章节进度条`）→ `namebar inject`（11200）→ `hunyuan-icon-gen inject`（11500）→ `kinetic-typography` 视频成品（`overlay --render-index 12000 --track-name 纯文字排版`）。每次从最新草稿副本继续回填，最后执行 `verify-draft`。
 
 ```bat
 namebar\run.cmd inject --draft "D:\本期\剪映草稿\draft_content.json" --png "D:\本期\namebar.png" --start-s 0.5 --duration-s 5 --export-avoid-ranges "D:\本期\namebar_avoid.json"
@@ -70,6 +72,6 @@ hunyuan-icon-gen\run.cmd compile "D:\本期\icon_brief.json" "D:\本期\icon_pla
 }
 ```
 
-「医生人名条」为独立照片轨，`render_index=11200`，位于 AI 空镜 10000、章节条 11000 之上，图标 11500、纯文字排版 12000 之下。重跑以本次清单替换 `namebar_managed: true` 的轨道，手工同名轨和保留轨引用的素材继续保留。用 `{"schema_version":1,"items":[]}` 清空受管轨。避让文件用 `{"ranges":[{"start_s":0.5,"end_s":5.5,"label":"namebar"}]}`，可直接交给图标编译。如已有 AI 空镜或重拍避让，将对应时段合并进同一个 `ranges` 数组再编译。图标按单期时间线编译时，使用该期的相对秒数。
+「医生人名条」为独立照片轨。重跑以本次清单替换 `namebar_managed: true` 的轨道，手工同名轨和保留轨引用的素材继续保留。既有悬空附加引用原样保留，回执中的 `preexisting_dangling_extra_refs` 记录不同悬空 ID 的数量。用 `{"schema_version":1,"items":[]}` 清空受管轨。避让文件用 `{"ranges":[{"start_s":0.5,"end_s":5.5,"label":"namebar"}]}`，可直接交给图标编译。如已有 AI 空镜或重拍避让，将对应时段合并进同一个 `ranges` 数组再编译。图标按单期时间线编译时，使用该期的相对秒数。
 
 `verify-draft` 核验结构、素材绑定和主时间线。发布前在剪映实机播放，确认人名条的落点与读字效果。

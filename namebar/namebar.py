@@ -11,7 +11,7 @@ import unicodedata
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from paths import publish_external_file
+from paths import assert_input_file, assert_no_symlink_path, publish_external_file
 from png import validate_png
 
 MODULE_DIR = Path(__file__).resolve().parent
@@ -43,10 +43,11 @@ def validate_spec(value: dict) -> Spec:
         text = value.get(key)
         if not isinstance(text, str):
             raise ValueError(f"{key} 必须填写已核对的文本")
-        text = text.strip()
-        if (any(unicodedata.category(c)[0] in "CZ" and c != " " for c in text)
-                or not any(c.isalnum() for c in text)):
-            raise ValueError(f"{key} 必须填写有效文本，禁止控制字符或不可见字符")
+        if any(unicodedata.category(c)[0] in "CZ" and c not in " \u3000" for c in text):
+            raise ValueError(f"{key} 禁止控制字符或不可见字符")
+        text = text.strip(" \u3000")
+        if "\u3000" in text or not any(c.isalnum() for c in text):
+            raise ValueError(f"{key} 必须填写有效文本")
         length = len(text.replace(" ", "")) if key == "name" else len(text)
         if not minimum <= length <= maximum or len(text) > maximum:
             raise ValueError(f"{key} 必须为 {minimum}–{maximum} 个字符")
@@ -105,6 +106,7 @@ def _color(value) -> str:
 
 
 def _style(path: Path) -> dict:
+    assert_input_file(path)
     value = _object(json.loads(path.read_text(encoding="utf-8")), "风格")
     try:
         return _validate_style(value)
@@ -163,6 +165,7 @@ def _validate_style(style: dict) -> dict:
         if any(_overlaps(box, other) for other in [logo["box"], *boxes[:i]]):
             raise ValueError("姓名、机构职务、logo 与强调线各自的区域不得重叠")
 
+    backgrounds = [(card["box"], card["fill"])]
     if "split" in style:
         if layout != "horizontal":
             raise ValueError("split 仅支持横条")
@@ -171,6 +174,17 @@ def _validate_style(style: dict) -> dict:
         _integer(split["rule_width"], "split.rule_width", 1, w - split["width"])
         split["fill"] = _color(split["fill"])
         split["rule_color"] = _color(split["rule_color"])
+        rule_x = x + split["width"]
+        right_x = rule_x + split["rule_width"]
+        backgrounds = [((x, y, split["width"], h), split["fill"]),
+                       ((rule_x, y, split["rule_width"], h), split["rule_color"])]
+        if right_x < x + w:
+            backgrounds.append(((right_x, y, x + w - right_x, h), card["fill"]))
+    for key in ("name", "details"):
+        section = style[key]
+        if any(section["color"].casefold() == color.casefold() and _overlaps(section["box"], box)
+               for box, color in backgrounds):
+            raise ValueError(f"{key}.color 不得与文字区域的卡片背景同色")
     return style
 
 
@@ -199,8 +213,10 @@ def resolve_font(weight: str, explicit: Path | None = None) -> Path:
     candidates = [Path(folder).expanduser() / filename for folder in directories for filename in fonts[weight]]
     if explicit is not None:
         candidates = [explicit.expanduser()]
+        assert_no_symlink_path(candidates[0])
     for path in candidates:
         if path.is_file():
+            assert_input_file(path)
             return path
     searched = "、".join(map(str, candidates))
     raise ValueError(f"找不到 {weight} 字体，请用 --font-{weight} 指定思源黑体文件。已查找：{searched or '无平台候选'}")
@@ -333,7 +349,9 @@ def render_image(spec: Spec, style: dict, heavy: Path, regular: Path, *, scale: 
     draw.ellipse(_edges((dx + outer, dy + outer, blue_diameter, blue_diameter)), fill=TOKENS["palette"]["bright"])
     inset = outer + inner
     size = diameter - 2 * inset
-    with Image.open(MODULE_DIR / "assets" / "logo.png", formats=["PNG"]) as source:
+    logo_path = MODULE_DIR / "assets" / "logo.png"
+    assert_input_file(logo_path)
+    with Image.open(logo_path, formats=["PNG"]) as source:
         mark = ImageOps.fit(source.convert("RGBA"), (size, size), method=Image.Resampling.LANCZOS)
     face = Image.new("RGBA", mark.size, TOKENS["palette"]["white"])
     face.alpha_composite(mark)
@@ -365,6 +383,7 @@ def write_preview(image: Image.Image, background: Path, target: Path) -> None:
     suffix = target.suffix.lower()
     if suffix not in (".png", ".jpg", ".jpeg"):
         raise ValueError("preview 的输出扩展名必须是 .png、.jpg 或 .jpeg")
+    assert_input_file(background)
     with Image.open(background) as source:
         canvas = ImageOps.fit(ImageOps.exif_transpose(source).convert("RGBA"), image.size, method=Image.Resampling.LANCZOS)
     canvas.alpha_composite(image)

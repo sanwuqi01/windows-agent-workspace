@@ -53,15 +53,20 @@ def assert_external_path(path: Path) -> None:
         raise ValueError(f"人名条输出必须是普通文件：{path}")
 
 
+def assert_input_file(path: Path) -> None:
+    assert_no_symlink_path(path)
+    if not path.is_file():
+        raise ValueError(f"人名条输入必须是存在的普通文件：{path}")
+
+
 def same_path(first: Path, second: Path) -> bool:
-    """Compare destinations, including existing case aliases and hard links."""
-    if first.resolve() == second.resolve():
+    """Compare normalized destinations and existing filesystem aliases."""
+    if str(first.resolve()).casefold() == str(second.resolve()).casefold():
         return True
     try:
         return first.samefile(second)
-    except FileNotFoundError:
-        return (first.name.casefold() == second.name.casefold()
-                and sys.platform == "darwin" and first.parent == second.parent)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
 
 
 def publish_external_file(target: Path, write: Callable[[Path], None]) -> None:

@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+from PIL import Image
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from draft_compose import assert_unencrypted_draft, main, overlay, update_ledger, verify_draft
@@ -217,6 +219,40 @@ class DraftComposeTests(unittest.TestCase):
         self.assertEqual(Path(output["materials"]["videos"][-1]["path"]), clip.resolve())
         with self.assertRaises(ValueError):
             overlay(self.draft_path, manifest, out, skip_process_check=True)
+
+    def test_explicit_overlay_layer_stays_below_namebar_in_either_order(self):
+        repo = Path(__file__).resolve().parents[2]
+        png = self.root / "namebar.png"
+        Image.new("RGBA", (1080, 1920)).save(png)
+        clip = self.root / "clip.mp4"
+        clip.write_bytes(b"shot")
+        clips = self.root / "clips.json"
+        clips.write_text(json.dumps([{"path": clip.name, "start_sec": .5, "duration_sec": 1}]), encoding="utf-8")
+
+        def run(script, *args):
+            result = subprocess.run([sys.executable, "-B", "-X", "utf8", str(repo / script), *map(str, args)],
+                                    capture_output=True, encoding="utf-8", check=False)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        for namebar_first in (True, False):
+            with self.subTest(namebar_first=namebar_first):
+                self.write_draft()
+                out = self.root / f"overlay-{namebar_first}"
+                composed = out / self.draft_path.name
+                namebar_target = self.draft_path if namebar_first else composed
+                steps = [
+                    ("namebar/cli.py", "inject", "--draft", namebar_target, "--png", png,
+                     "--start-s", 0, "--duration-s", 2),
+                    ("scripts/draft_compose.py", "overlay", "--draft", self.draft_path, "--clips", clips,
+                     "--out", out, "--render-index", 10000),
+                ]
+                for script, *args in steps if namebar_first else reversed(steps):
+                    run(script, *args)
+                picture_tracks = {track["name"]: track["segments"][0]["render_index"]
+                                  for track in assert_unencrypted_draft(composed)["tracks"]
+                                  if track.get("draft_compose_source") == "overlay"}
+                self.assertEqual(picture_tracks, {"空镜": 10000, "医生人名条": 11200})
+                run("scripts/draft_compose.py", "verify-draft", composed, "--json")
 
     def test_ledger_idempotence_conflicts_and_dashboard(self):
         batch = self.root / "广济医疗-医生IP-打标素材" / "批次A"
