@@ -53,7 +53,7 @@ python scripts\verify_cut_semantics.py check-receipt plan.json verify_receipt.js
 
 ```bat
 python scripts\draft_compose.py verify-draft F:\草稿\初剪\draft_content.json --json
-python scripts\draft_compose.py overlay --draft F:\草稿\初剪\draft_content.json --clips F:\分镜\clips.json --out F:\草稿\终稿
+python scripts\draft_compose.py overlay --draft F:\草稿\初剪\draft_content.json --clips F:\分镜\clips.json --render-index 10000 --out F:\草稿\终稿
 python scripts\draft_compose.py ledger --batch-dir F:\工作副本\第七批 --subject 就诊准备 --episode 01 --dst 01_打标.mp4 --set files.draft=F:\草稿\终稿\draft_content.json --add-shot F:\分镜\镜01.mp4
 ```
 

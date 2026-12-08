@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import uuid
@@ -183,6 +184,13 @@ def _add_track(draft: dict, placements: list[Placement], sizes: dict, target: Pa
     draft["tracks"].append(track)
 
 
+_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+def _is_uri_ref(value: str) -> bool:
+    return bool(_URI_SCHEME_RE.match(value))
+
+
 def _rebase_materials(draft: dict, base: Path) -> None:
     for kind in ("videos", "audios"):
         rows = draft["materials"].get(kind, [])
@@ -191,7 +199,7 @@ def _rebase_materials(draft: dict, base: Path) -> None:
         for row in rows:
             for field in ("path", "local_path"):
                 value = row.get(field)
-                if isinstance(value, str) and value and not Path(value).is_absolute():
+                if isinstance(value, str) and value and not _is_uri_ref(value) and not Path(value).is_absolute():
                     row[field] = str((base / value).resolve())
 
 
@@ -207,7 +215,7 @@ def _protect_outputs(draft_path: Path, materials: dict, target: Path, avoid_path
                    for rows in materials.values() if isinstance(rows, list)
                    for row in rows if isinstance(row, dict)
                    for field in ("path", "local_path")
-                   if isinstance(value := row.get(field), str) and value]
+                   if isinstance(value := row.get(field), str) and value and not _is_uri_ref(value)]
     if target.resolve() != draft_path.resolve() and same_path(target, draft_path):
         raise ValueError(f"草稿输出与原草稿的别名路径冲突：{target}")
     outputs = [(target, inputs)]
