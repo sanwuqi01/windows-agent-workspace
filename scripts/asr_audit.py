@@ -16,16 +16,26 @@ from unicodedata import category, normalize
 FILLERS = frozenset("去嗯啊对哦呃是呢呀啦")
 POLLUTION_TERMS = (
     "请不吝点赞", "点赞关注", "点赞订阅", "点赞转发", "转发支持", "关注转发", "一键三连",
-    "请订阅", "欢迎订阅", "订阅本频道", "打赏支持", "中文字幕", "本视频由", "感谢观看",
-    "谢谢观看", "记得点赞",
+    "欢迎订阅", "订阅本频道", "请订阅本频道", "请订阅频道", "请订阅关注", "打赏支持",
+    "中文字幕", "本视频由", "感谢观看", "谢谢观看", "记得点赞", "字幕组",
+)
+POLLUTION_CONTEXTS = (
+    re.compile(r"转发(?:一下|给)?(?:这[个条部段]|本)?视频"),
+    re.compile(r"字幕.*(?:字幕组|校对|翻译|提供|制作)"),
+    re.compile(r"(?:请|欢迎|记得)订阅(?:本?频道|我们|关注|视频)"),
 )
 EDGE_SECONDS = 60
 DEFAULT_MAX_RUN_GAP_S = 5.0
-TIMESTAMP = r"([0-9]{2,}):([0-5][0-9]):([0-5][0-9])[,\.]([0-9]{3})"
-SRT_TIMING = re.compile(rf"{TIMESTAMP}[ \t]+-->[ \t]+{TIMESTAMP}[ \t]*")
+TIMESTAMP = r"([0-9]{2,6}):([0-5][0-9]):([0-5][0-9])[,.]([0-9]{3})"
+SRT_TIMING = re.compile(
+    rf"[ \t]*{TIMESTAMP}[ \t]+-->[ \t]+{TIMESTAMP}(?:[ \t]+[XY][12]:[0-9]+)*[ \t]*",
+    re.IGNORECASE,
+)
+SRT_BODY_TIMING = re.compile(r"[0-9]+\s*:\s*[0-9]{2}\s*:\s*[0-9]{2}[,.][0-9]{3}\s*-->"
+                             r"|-->\s*[0-9]+\s*:\s*[0-9]{2}\s*:\s*[0-9]{2}")
 SRT_STYLE = re.compile(r"</?[a-zA-Z][\w-]*(?=[\s/>])(?:[^<>\"'\n]|\"[^\"\n]*\"|'[^'\n]*')*>"
                        r"|\{\\[^{}\n]*\}")
-NUMERIC_SEPARATORS = frozenset(".-~/:")
+HIDDEN_CATEGORIES = frozenset({"Cc", "Cf"})
 
 
 @dataclass(frozen=True)
@@ -36,16 +46,22 @@ class Segment:
 
 
 def norm(text: str) -> str:
-    """Normalize transcript text while keeping separators inside numbers."""
-    text = "".join(char for char in text if category(char) != "Cf")
+    """Normalize transcript text while preserving decimals and numeric separators."""
+    text = "".join(char for char in text if category(char) not in HIDDEN_CATEGORIES)
     text = normalize("NFC", normalize("NFKC", SRT_STYLE.sub("", text)))
     text = "".join(text.split())
     result = []
     for index, char in enumerate(text):
-        if char in NUMERIC_SEPARATORS:
-            if 0 < index < len(text) - 1 and text[index - 1].isdecimal() and text[index + 1].isdecimal():
+        kind = category(char)
+        if char in "〜〰⁓∼":
+            char = "~"
+        elif kind == "Pd" or char == "−":
+            char = "-"
+        if char in ".-~/:":
+            followed_by_digit = index + 1 < len(text) and text[index + 1].isdecimal()
+            if followed_by_digit and (char == "." or index > 0 and text[index - 1].isdecimal()):
                 result.append(char)
-        elif not category(char).startswith("P"):
+        elif not kind.startswith("P"):
             result.append(char)
     return "".join(result).casefold()
 
@@ -62,13 +78,13 @@ def parse_srt(content: str) -> list[Segment]:
         return []
     segments = []
     for index, block in enumerate(re.split(r"\n(?:[ \t]*\n)+", content), 1):
-        lines = block.strip().splitlines()
+        lines = block.strip().split("\n")
         if lines[0].strip().isascii() and lines[0].strip().isdigit():
             lines = lines[1:]
         timing = SRT_TIMING.fullmatch(lines[0]) if lines else None
         if timing is None:
             raise ValueError(f"SRT 第 {index} 段时间行无效")
-        if any("-->" in line for line in lines[1:]):
+        if any(SRT_BODY_TIMING.search(line) for line in lines[1:]):
             raise ValueError(f"SRT 第 {index} 段正文含时码箭头，检查 cue 之间的空行")
         start, end = _srt_seconds(timing.groups()[:4]), _srt_seconds(timing.groups()[4:])
         segments.append(Segment(start, end, "\n".join(lines[1:]).strip()))
@@ -79,6 +95,12 @@ def parse_srt(content: str) -> list[Segment]:
 def is_nonnegative_number(value: object) -> bool:
     return (type(value) is int and value >= 0
             or type(value) is float and math.isfinite(value) and value >= 0)
+
+
+def seconds_to_microseconds(seconds: int | float) -> int:
+    """Round nonnegative seconds to the nearest microsecond using integer arithmetic."""
+    numerator, denominator = seconds.as_integer_ratio()
+    return (numerator * 1_000_000 + denominator // 2) // denominator
 
 
 def _validate_segments(segments: list[Segment]) -> None:
@@ -127,6 +149,7 @@ def _run_findings(segments: list[Segment], keys: list[str], minimum: int, max_ru
     findings = []
     start = 0
     previous = ""
+    max_gap_us = seconds_to_microseconds(max_run_gap_s)
 
     def flush(stop: int) -> None:
         if previous and stop - start >= minimum:
@@ -140,7 +163,11 @@ def _run_findings(segments: list[Segment], keys: list[str], minimum: int, max_ru
             })
 
     for index, key in enumerate(keys):
-        if key != previous or (index > 0 and segments[index].start - segments[index - 1].end > max_run_gap_s):
+        if key != previous or (
+            index > 0
+            and seconds_to_microseconds(segments[index].start) - seconds_to_microseconds(segments[index - 1].end)
+            > max_gap_us
+        ):
             flush(index)
             start, previous = index, key
     flush(len(segments))
@@ -181,6 +208,10 @@ def audit_segments(
     for index, (segment, short_text) in enumerate(zip(segments, normalized)):
         if segment.start <= EDGE_SECONDS or segment.start >= duration - EDGE_SECONDS:
             terms = [term for term in POLLUTION_TERMS if term in short_text]
+            for pattern in POLLUTION_CONTEXTS:
+                match = pattern.search(short_text)
+                if match and match[0] not in terms:
+                    terms.append(match[0])
             if terms:
                 hallucinations["B"].append({**context(index), "terms": terms})
         if len(short_text) == 1 and short_text.isalnum():

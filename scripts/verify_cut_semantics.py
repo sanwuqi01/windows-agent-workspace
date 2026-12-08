@@ -13,15 +13,39 @@ import sys
 from unicodedata import category, east_asian_width, normalize
 
 if __package__:
-    from .asr_audit import Segment, is_nonnegative_number, norm, parse_srt, read_json, write_report
+    from .asr_audit import (
+        HIDDEN_CATEGORIES, Segment, is_nonnegative_number, norm, parse_srt, read_json,
+        seconds_to_microseconds, write_report,
+    )
 else:
-    from asr_audit import Segment, is_nonnegative_number, norm, parse_srt, read_json, write_report
+    from asr_audit import (
+        HIDDEN_CATEGORIES, Segment, is_nonnegative_number, norm, parse_srt, read_json,
+        seconds_to_microseconds, write_report,
+    )
 
 
 DEFAULT_CAPTION_HARD_LIMIT = 13
 DEFAULT_MAX_GAP_S = 0.8
 GAP_TOLERANCE_S = 0.1
+RECEIPT_SCHEMA_VERSION = 2
 EVIDENCE_LABELS = {"primary": "主识别", "secondary": "副识别", "captions": "字幕"}
+EVIDENCE_KEYS = {"primary": "asr_primary", "secondary": "asr_secondary", "captions": "captions_json"}
+MULTICUT_OWNERSHIP_HINT = "多期校验请在 plan.json 逐期绑定证据路径或在文件名中携带 cut id"
+HANGUL_FOLLOWS = {"L": {"L", "V", "LV", "LVT"}, "LV": {"V", "T"}, "V": {"V", "T"},
+                  "LVT": {"T"}, "T": {"T"}}
+
+
+def _hangul_type(char: str) -> str:
+    code = ord(char)
+    if 0x1100 <= code <= 0x115F or 0xA960 <= code <= 0xA97C:
+        return "L"
+    if 0x1160 <= code <= 0x11A7 or 0xD7B0 <= code <= 0xD7C6:
+        return "V"
+    if 0x11A8 <= code <= 0x11FF or 0xD7CB <= code <= 0xD7FB:
+        return "T"
+    if 0xAC00 <= code <= 0xD7A3:
+        return "LVT" if (code - 0xAC00) % 28 else "LV"
+    return ""
 
 
 def visual_width(text: str) -> float:
@@ -29,8 +53,12 @@ def visual_width(text: str) -> float:
     total = cluster = 0.0
     base = ""
     join_emoji = False
+    previous_hangul = ""
     for char in normalize("NFC", text):
         kind = category(char)
+        hangul = _hangul_type(char)
+        join_hangul = hangul in HANGUL_FOLLOWS.get(previous_hangul, ())
+        previous_hangul = hangul
         emoji_base = bool(base) and category(base) == "So"
         if char == "\u200d":
             join_emoji = emoji_base
@@ -39,7 +67,7 @@ def visual_width(text: str) -> float:
         elif kind in {"Cc", "Cf", "Mc", "Mn", "Me"} or (emoji_base and "🏻" <= char <= "🏿"):
             continue
         else:
-            if join_emoji and kind == "So":
+            if join_hangul or (join_emoji and kind == "So"):
                 cluster = 1.0
             else:
                 total += cluster
@@ -67,12 +95,21 @@ def _phrases(cut: dict, key: str) -> list[str]:
     return phrases
 
 
+def contains_phrase(text: str, phrase: str) -> bool:
+    """Match normalized text without treating part of a number as a whole dose."""
+    if not phrase:
+        return False
+    start = r"(?<![\d.])" if phrase[0].isdecimal() or phrase[0] == "." else ""
+    end = r"(?![\d.])" if phrase[-1].isdecimal() else ""
+    return re.search(start + re.escape(phrase) + end, text) is not None
+
+
 def _check_phrases(cut: dict, name: str, primary: list[str], secondary: list[str] | None, receipt: dict) -> None:
     for rule in ("must_present", "must_absent"):
         for phrase in _phrases(cut, rule):
             needle = norm(phrase)
-            primary_found = any(needle in chunk for chunk in primary)
-            secondary_found = None if secondary is None else any(needle in chunk for chunk in secondary)
+            primary_found = any(contains_phrase(chunk, needle) for chunk in primary)
+            secondary_found = None if secondary is None else any(contains_phrase(chunk, needle) for chunk in secondary)
             heard = primary_found or secondary_found is True
             if rule == "must_present" and not heard:
                 receipt["fails"].append(f"{name} · 该在的话没听到「{phrase}」")
@@ -91,20 +128,23 @@ def _check_phrases(cut: dict, name: str, primary: list[str], secondary: list[str
 def _srt_chunks(segments: list[Segment], max_gap_s: float, label: str, notes: list[str]) -> list[str]:
     chunks = []
     current = []
-    previous_end = None
+    covered_end = None
+    max_gap_us = seconds_to_microseconds(max_gap_s)
+    review_gap_us = max_gap_us + seconds_to_microseconds(GAP_TOLERANCE_S)
     for segment in segments:
-        if not segment.text.strip():
+        if not norm(segment.text):
             continue
-        if previous_end is not None:
-            gap = round(segment.start - previous_end, 3)
-            if round(gap - GAP_TOLERANCE_S, 3) > max_gap_s:
-                notes.append(f"{label} · SRT 空档 {previous_end:.3f}–{segment.start:.3f}s"
-                             f"（{gap:.3f}s），请人工复听")
-            if gap > max_gap_s:
+        if covered_end is not None:
+            gap_us = seconds_to_microseconds(segment.start) - seconds_to_microseconds(covered_end)
+            if gap_us > review_gap_us:
+                notes.append(f"{label} · SRT 空档 {covered_end:.3f}–{segment.start:.3f}s"
+                             f"（{gap_us / 1_000_000:.3f}s），请人工复听")
+            if gap_us > max_gap_us:
                 chunks.append(norm("".join(current)))
                 current = []
+        # Preserve separators when a number spans two visible cues.
         current.append(segment.text)
-        previous_end = segment.end if previous_end is None else max(previous_end, segment.end)
+        covered_end = segment.end if covered_end is None else max(covered_end, segment.end)
     chunks.append(norm("".join(current)))
     return [chunk for chunk in chunks if chunk]
 
@@ -119,8 +159,8 @@ def _frame(record: dict, key: str) -> int:
 def _check_captions(data: dict, limit: float, name: str, fails: list[str]) -> None:
     if not isinstance(data, dict) or any(not isinstance(data.get(key), list) for key in ("normal", "segments_tl")):
         raise ValueError("字幕 JSON 须含 normal 和 segments_tl 数组")
-    if not data["segments_tl"] or not data["normal"]:
-        fails.append(f"{name} · empty captions evidence（segments_tl 或 normal 为空）")
+    if not data["segments_tl"]:
+        fails.append(f"{name} · empty captions evidence（segments_tl 为空）")
     timeline = []
     for segment in data["segments_tl"]:
         if not isinstance(segment, dict):
@@ -130,10 +170,12 @@ def _check_captions(data: dict, limit: float, name: str, fails: list[str]) -> No
             raise ValueError("视频段须满足 0 <= tl_in_f < tl_out_f")
         timeline.append((start, end))
 
+    has_visible_text = False
     for index, card in enumerate(data["normal"], 1):
         if not isinstance(card, dict) or not isinstance(card.get("text"), str):
             raise ValueError(f"第 {index} 张字幕须含文本")
         text = card["text"]
+        has_visible_text |= any(not char.isspace() and category(char) not in HIDDEN_CATEGORIES for char in text)
         label = f"{name} · 字幕 {index}「{text}」"
         actual_width = visual_width(text)
         if actual_width > limit:
@@ -145,6 +187,8 @@ def _check_captions(data: dict, limit: float, name: str, fails: list[str]) -> No
         tl_in, tl_out = timeline[si]
         if not tl_in <= sf < ef <= tl_out:
             fails.append(f"{label} 越过视频切点或帧范围无效（[{sf}, {ef}]，所属段 [{tl_in}, {tl_out}]）")
+    if not has_visible_text:
+        fails.append(f"{name} · empty captions evidence（normal 无可见文字）")
 
 
 def _cut_ids(cuts: list[dict]) -> list[str | int | None]:
@@ -163,21 +207,29 @@ def _cut_ids(cuts: list[dict]) -> list[str | int | None]:
     return ids
 
 
-def _check_positional_id(path: Path, index: int, ids: list[str | int | None], label: str) -> None:
-    stem = path.stem.casefold()
+def _check_evidence_id(
+    paths: tuple[Path, ...], index: int, ids: list[str | int | None], label: str, *, required: bool,
+) -> None:
     keys = {str(cut_id).casefold(): i for i, cut_id in enumerate(ids) if cut_id is not None}
-    if stem in keys:
-        matches = {keys[stem]}
-    else:
-        matches = {i for key, i in keys.items() if re.search(rf"(?<![^\W_]){re.escape(key)}(?![^\W_])", stem)}
-    if matches and index not in matches:
-        names = ", ".join(str(ids[i]) for i in sorted(matches))
-        raise ValueError(f"粗剪 {index + 1} · {label}文件 {path.name} 命中其他 cut id：{names}")
+    identified = False
+    for path in paths:
+        stem = path.stem.casefold()
+        if stem in keys:
+            matches = {keys[stem]}
+        else:
+            matches = {i for key, i in keys.items() if re.search(rf"(?<![^\W_]){re.escape(key)}(?![^\W_])", stem)}
+        other = matches - {index}
+        if other:
+            names = ", ".join(str(ids[i]) for i in sorted(other))
+            raise ValueError(f"{label}文件 {path.name} 命中其他 cut id：{names}")
+        identified |= index in matches
+    if required and not identified:
+        raise ValueError(f"{label}文件 {paths[0].name} 归属不明。{MULTICUT_OWNERSHIP_HINT}")
 
 
 def _bind_evidence(plan_path: Path, cuts: list[dict], ids: list[str | int | None], groups: dict) -> list[dict]:
-    plan_keys = {"primary": "asr_primary", "secondary": "asr_secondary", "captions": "captions_json"}
-    seen = {role: set() for role in groups}
+    seen: dict[tuple[int, int], tuple[int, str]] = {}
+    all_cuts_identified = None not in ids
     for role, paths in groups.items():
         if paths is not None and len(paths) != len(cuts):
             raise ValueError(f"{EVIDENCE_LABELS[role]}须按 cuts 顺序提供 {len(cuts)} 个文件")
@@ -185,10 +237,9 @@ def _bind_evidence(plan_path: Path, cuts: list[dict], ids: list[str | int | None
     bindings = []
     for index, cut in enumerate(cuts):
         files = {}
-        resolved = {}
         for role, paths in groups.items():
             label = f"粗剪 {index + 1} · {EVIDENCE_LABELS[role]}"
-            key = plan_keys[role]
+            key = EVIDENCE_KEYS[role]
             value = cut.get(key)
             supplied = paths[index] if paths is not None else None
             if value is not None:
@@ -197,8 +248,6 @@ def _bind_evidence(plan_path: Path, cuts: list[dict], ids: list[str | int | None
                 path = plan_path.parent / value
             else:
                 path = supplied
-                if path is not None and len(cuts) > 1:
-                    _check_positional_id(path, index, ids, EVIDENCE_LABELS[role])
             files[role] = path.absolute() if path is not None else None
             if path is None:
                 if role == "primary":
@@ -207,12 +256,20 @@ def _bind_evidence(plan_path: Path, cuts: list[dict], ids: list[str | int | None
             real_path = Path(os.path.realpath(path, strict=True))
             if value is not None and supplied is not None and real_path != Path(os.path.realpath(supplied, strict=True)):
                 raise ValueError(f"{label}命令行路径与计划绑定不一致")
-            if real_path in seen[role]:
+            stat = os.stat(real_path)
+            identity = (stat.st_dev, stat.st_ino)
+            previous_index, previous_role = seen.setdefault(identity, (index, role))
+            if previous_index != index:
                 raise ValueError(f"{label}证据文件跨期重复：{real_path}")
-            seen[role].add(real_path)
-            resolved[role] = real_path
-        if resolved["primary"] == resolved.get("secondary"):
-            raise ValueError(f"粗剪 {index + 1} · 主识别与副识别指向同一文件")
+            if previous_role == "primary" and role == "secondary":
+                raise ValueError(f"粗剪 {index + 1} · 主识别与副识别指向同一文件")
+            if len(cuts) > 1:
+                if value is None and not all_cuts_identified:
+                    raise ValueError(f"{label} · 计划中有 cut 缺少 id 或 cut_id。{MULTICUT_OWNERSHIP_HINT}")
+                named_paths = (path, real_path)
+                if supplied is not None and supplied != path:
+                    named_paths += (supplied,)
+                _check_evidence_id(named_paths, index, ids, label, required=value is None)
         bindings.append(files)
     return bindings
 
@@ -232,7 +289,8 @@ def verify_plan(
         "primary": asr_primary, "secondary": asr_secondary, "captions": captions_json,
     })
 
-    receipt = {"plan_sha256": hashlib.sha256(raw_plan).hexdigest(), "fails": [], "notes": [],
+    receipt = {"schema_version": RECEIPT_SCHEMA_VERSION, "plan_sha256": hashlib.sha256(raw_plan).hexdigest(),
+               "fails": [], "notes": [],
                "disagreements": [], "cuts": []}
     for index, cut in enumerate(cuts):
         name = f"粗剪 {index + 1}"
@@ -266,10 +324,45 @@ def verify_plan(
 
 
 def check_receipt(plan_path: Path, receipt_path: Path) -> bool:
-    """Accept a passing receipt only for the exact plan content it checked."""
+    """Check a passing v2 receipt against the current plan and evidence bytes."""
     receipt = read_json(receipt_path)
-    return (isinstance(receipt, dict) and receipt.get("pass") is True
-            and receipt.get("plan_sha256") == hashlib.sha256(plan_path.read_bytes()).hexdigest())
+    raw_plan = plan_path.read_bytes()
+    if (not isinstance(receipt, dict) or type(receipt.get("schema_version")) is not int
+            or receipt["schema_version"] != RECEIPT_SCHEMA_VERSION or receipt.get("pass") is not True
+            or receipt.get("plan_sha256") != hashlib.sha256(raw_plan).hexdigest()):
+        return False
+    plan = json.loads(raw_plan.decode("utf-8-sig"))
+    cuts = plan.get("cuts") if isinstance(plan, dict) else None
+    records = receipt.get("cuts")
+    if (not isinstance(cuts, list) or not cuts or not isinstance(records, list)
+            or len(records) != len(cuts)):
+        return False
+
+    groups = {role: [] for role in EVIDENCE_KEYS}
+    for cut, record in zip(cuts, records):
+        if not isinstance(cut, dict) or not isinstance(record, dict):
+            return False
+        for role, key in EVIDENCE_KEYS.items():
+            path = record.get(f"{role}_path")
+            digest = record.get(f"{role}_sha256")
+            if path is None:
+                if role == "primary" or cut.get(key) is not None or digest is not None:
+                    return False
+                groups[role].append(None)
+            elif isinstance(path, str) and Path(path).is_absolute() and isinstance(digest, str):
+                groups[role].append(Path(path))
+            else:
+                return False
+
+    try:
+        _bind_evidence(plan_path, cuts, _cut_ids(cuts), groups)
+        for role, paths in groups.items():
+            for path, record in zip(paths, records):
+                if path is not None and hashlib.sha256(path.read_bytes()).hexdigest() != record[f"{role}_sha256"]:
+                    return False
+    except (ValueError, OSError):
+        return False
+    return True
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -281,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
     verify.add_argument("--asr-secondary", type=Path, nargs="+", help="按相同顺序提供独立副识别")
     verify.add_argument("--captions-json", type=Path, nargs="+", help="按相同顺序提供字幕计划")
     verify.add_argument("--out", type=Path, help="省略时将 JSON 写到标准输出")
-    check = commands.add_parser("check-receipt", help="核验回执通过状态和计划哈希")
+    check = commands.add_parser("check-receipt", help="核验 v2 回执与当前计划和证据哈希")
     check.add_argument("plan", type=Path)
     check.add_argument("receipt", type=Path)
     args = parser.parse_args(argv)
@@ -290,7 +383,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "check-receipt":
             if check_receipt(args.plan, args.receipt):
                 return 0
-            print("回执须为通过状态，且 plan_sha256 须与当前计划一致", file=sys.stderr)
+            print("回执须为通过的 schema_version=2 回执，且逐期证据绑定、计划及证据 SHA-256 须与当前文件一致",
+                  file=sys.stderr)
             return 1
         receipt = verify_plan(args.plan, args.asr_primary or None, args.asr_secondary, args.captions_json)
         inputs = [args.plan]

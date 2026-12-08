@@ -20,9 +20,9 @@ python scripts\asr_audit.py whisper.json --glossary medical_terms.json --out aud
 python scripts\asr_audit.py whisper.srt --max-run-gap 5.0 --out audit_report.json
 ```
 
-输入为 Whisper JSON 的 `segments: [{start, end, text}]` 或 SRT。SRT 时间行的结束时间后只允许空白，正文里的 `-->` 会触发解析错误，退出码为 2。Whisper JSON 可提供总时长 `duration`（秒），缺省时取最晚一段的结束时间。
+输入为 Whisper JSON 的 `segments: [{start, end, text}]` 或 SRT。SRT 时间行允许空白和 `X1:10 X2:20 Y1:30 Y2:40` 形式的位置坐标，坐标名忽略大小写。小时数须为 2–6 位。时间行多余的箭头或非坐标内容，以及正文中形似时码行的箭头，会触发退出码 2。「用药 --> 复查」这类正文可正常读取。Whisper JSON 可提供总时长 `duration`（秒），缺省时取最晚一段的结束时间。
 
-报告的 `hallucinations.A/B/C` 分别列出语气字循环、首尾引流或字幕组污染、重复句循环。B 类按字幕段开始时间检查首尾各 60 秒内的明确短语，例如「点赞转发」「欢迎订阅」「中文字幕」。A/C 类在相邻段间隔超过 `--max-run-gap` 时断开，默认 5.0 秒。A 类与单字孤儿卡都在清理标点和空白后判断。
+报告的 `hallucinations.A/B/C` 分别列出语气字循环、首尾引流或字幕组污染、重复句循环。B 类按字幕段开始时间检查首尾各 60 秒内的明确短语和语境，例如「转发一下这个视频」和「字幕由某某字幕组校对」，允许「请订阅复诊提醒」和「就诊前请将检查报告转发给医生」。A/C 类按整数微秒比较间隔，超过 `--max-run-gap` 才断开，默认 5.0 秒。A 类与单字孤儿卡都在清理标点和空白后判断。
 
 可选专名表格式为 `{"心访颤动":"心房颤动"}`。报告的 `warnings.orphans` 记录单字卡和前后字幕，便于判断并到前卡 `merge`、并到后卡 `next` 或移除漏字 `leak`。`warnings.glossary` 按段记录错词、建议正词和命中次数。人工确认后在粗剪计划中处理。
 
@@ -37,15 +37,17 @@ python scripts\verify_cut_semantics.py check-receipt plan.json verify_receipt.js
 
 `plan.json` 示例为 `{"cuts":[{"id":"ep-01","must_present":["按时复查"],"must_absent":["这一句删掉"],"asr_primary":"ep-01.srt","asr_secondary":"ep-01_secondary.txt","captions_json":"ep-01_captions.json"}]}`。每条粗剪必须提供主识别，副识别和字幕可逐期省略。计划里的相对路径以计划所在目录为基准。主识别全部在计划中绑定时，可直接执行 `verify plan.json --out verify_receipt.json`。
 
-命令行也可按 `cuts[]` 顺序为每个角色提供一整组文件，例如 `verify plan.json ep-01.srt ep-02.srt --asr-secondary ep-01_secondary.txt ep-02_secondary.txt`。同一期同一角色同时从计划和命令行提供路径时，两者须解析到同一真实路径。未在计划中绑定的多期文件会按 `id` 或 `cut_id` 核对文件名（去掉最后一个扩展名）。匹配忽略大小写，支持整个文件名或由非字母数字字符分隔的标识。文件名明确命中其他期且未命中当前期时退出 2。命名无法表明归属时按位置绑定。同一角色跨期解析到相同真实路径，或同一期主副识别解析到相同真实路径，也退出 2。两个质检命令省略 `--out` 时将 JSON 写到标准输出。
+命令行也可按 `cuts[]` 顺序为每个角色提供一整组文件，例如 `verify plan.json ep-01.srt ep-02.srt --asr-secondary ep-01_secondary.txt ep-02_secondary.txt`。同一期同一角色同时从计划和命令行提供路径时，两者须解析到同一真实路径。多期证据须在计划中逐期绑定，或由每期提供 `id` 或 `cut_id`，并让未绑定证据的传入文件名或真实目标文件名明确包含所属期标识。匹配忽略大小写，检查去掉最后一个扩展名的整个文件名或其中由非字母数字字符分隔的标识。任一文件名命中其他期，或未绑定的多期证据归属不明，均退出 2。单期可省略标识。同一期主副识别、不同期的任意角色须使用独立文件。脚本按设备号与 inode 识别硬链接、软链接和路径别名，发现复用时退出 2。两个质检命令省略 `--out` 时将 JSON 写到标准输出。
 
-必留句在所有提供的识别中均缺失才拦截。双识别只有一套听到时，回执登记 `notes` 和 `disagreements`，请人工复听。必删句被任意识别听到即拦截。识别和计划短语统一清理 SRT 内联样式标签、零宽格式字符和普通标点，统一全角与组合字符写法，保留数字间的 `.`、`-`、`~`、`/`、`:`。任一已提供的识别归一化后为空时记入 `fails`。
+必留句在所有提供的识别中均缺失才拦截。双识别只有一套听到时，回执登记 `notes` 和 `disagreements`，请人工复听。必删句被任意识别听到即拦截。识别和计划短语统一清理 SRT 内联样式标签、控制字符、格式字符和普通标点，统一全角与组合字符写法。数字间的短横、减号和波浪号统一为 ASCII `-` 或 `~`，数字间的 `/`、`:` 和数字前的小数点也会保留。数字开头、点开头或数字结尾的短语须匹配对应数字边界，避免将 `5毫克` 当成 `.5毫克` 或 `15毫克` 的子串。任一已提供的识别归一化后为空时记入 `fails`。
 
-`max_gap_s` 默认 0.8 秒，可在计划顶层配置或由单期覆盖。SRT 相邻非空段的覆盖之间若有超过该阈值的空档，短语匹配就在此断开。空档超过阈值加 0.1 秒容差时，同时提示人工复听。TXT 按全文核对短语。
+`max_gap_s` 默认 0.8 秒，可在计划顶层配置或由单期覆盖。SRT 中归一化后为空的 cue 跳过，其余 cue 按整数微秒计算覆盖间隔。空档超过该阈值时断开短语匹配，超过该阈值加 0.1 秒时同时提示人工复听。TXT 按全文核对短语。
 
-字幕沿用对谈粗剪 `captions_plan.json` 结构。示例为 `{"segments_tl":[{"tl_in_f":0,"tl_out_f":120}],"normal":[{"si":0,"sf":0,"ef":120,"text":"按时复查"}]}`。提供字幕证据时，两个数组都须非空。`si` 是从 0 开始的视频段索引，每张卡须满足 `tl_in_f <= sf < ef <= tl_out_f`。字幕组合字符按可见字形计宽，ZWJ emoji 和键帽各计 1。全角和东亚宽度不定的字形按 1 计，半角按 0.5 计。`caption_hard_limit` 默认为 13，可在计划顶层配置或由单期覆盖。
+字幕沿用对谈粗剪 `captions_plan.json` 结构。示例为 `{"segments_tl":[{"tl_in_f":0,"tl_out_f":120}],"normal":[{"si":0,"sf":0,"ef":120,"text":"按时复查"}]}`。提供字幕证据时，`segments_tl` 须非空，`normal` 中至少有一张卡在去除空白及 Unicode 控制、格式字符后仍含文字。`si` 是从 0 开始的视频段索引，每张卡须满足 `tl_in_f <= sf < ef <= tl_out_f`。字幕组合字符按可见字形计宽，韩文字母组合、ZWJ emoji 和键帽各计 1。全角和东亚宽度不定的字形按 1 计，半角按 0.5 计。`caption_hard_limit` 默认为 13，可在计划顶层配置或由单期覆盖。
 
-回执记录 `pass`、`fails`、`notes`、`disagreements`、`timestamp_utc` 与计划文件原始字节的 `plan_sha256`。`cuts[]` 逐期记录从 0 开始的 `cut_index` 和 `cut_id`，以及 `primary_path`、`primary_sha256`、`secondary_path`、`secondary_sha256`、`captions_path`、`captions_sha256`。路径为绝对路径，哈希来自本次实际读取的原始字节，未提供的可选字段值为 `null`。两条子命令通过时退出 0，核验失败时退出 1，输入无效时退出 2。`check-receipt` 要求 `pass` 为 JSON 布尔值 `true`，且哈希与当前计划一致。更新计划后须重新核验。回执记录机器识别和字幕校验的结果，人工复听按工作台要求另行登记。
+回执记录 `schema_version=2`、`pass`、`fails`、`notes`、`disagreements`、`timestamp_utc` 与计划文件原始字节的 `plan_sha256`。`cuts[]` 逐期记录从 0 开始的 `cut_index` 和 `cut_id`，以及 `primary_path`、`primary_sha256`、`secondary_path`、`secondary_sha256`、`captions_path`、`captions_sha256`。路径为绝对路径，哈希来自本次实际读取的原始字节，未提供的可选字段值为 `null`。两条子命令通过时退出 0，核验失败时退出 1，输入无效时退出 2。
+
+`check-receipt` 要求版本为 2、`pass` 为 JSON 布尔值 `true`、计划 SHA-256 相符，且 `cuts[]` 非空、期数一致、各期都有主识别路径和哈希。它复核证据归属及计划声明的逐期绑定，再实时读取磁盘上每期的主识别、副识别和字幕证据，重算原始字节的 SHA-256。旧版回执、证据缺失、绑定冲突或哈希变化均返回 1，须重新执行 `verify`。人工复听按工作台要求另行登记。
 
 ## 草稿校验、回填与登记
 

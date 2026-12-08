@@ -21,9 +21,20 @@ class AuditTests(unittest.TestCase):
             ("每天１．５毫克", "每天1.5毫克"), ("间隔１－２天", "间隔1-2天"),
             ("１～２", "1~2"), ("１／２", "1/2"), ("１：２", "1:2"),
             ("1.5-2.0", "1.5-2.0"), ("1 － 2", "1-2"), ("～按时／复查！", "按时复查"),
+            (".5毫克", ".5毫克"), ("每次．5毫克", "每次.5毫克"), ("−复查〜", "复查"),
         ):
             with self.subTest(source=source):
                 self.assertEqual(norm(source), expected)
+        for separator in "–—−‑－‐‒―":
+            with self.subTest(separator=separator):
+                self.assertEqual(norm(f"1{separator}2天"), "1-2天")
+        for separator in "〜～〰⁓∼":
+            with self.subTest(separator=separator):
+                self.assertEqual(norm(f"1{separator}2天"), "1~2天")
+
+    def test_norm_strips_control_and_format_characters(self):
+        self.assertEqual(norm("\x00\x7f\x85\u200b\ufeff"), "")
+        self.assertEqual(norm("按\x00时\u200b复查"), "按时复查")
 
     def test_a_detects_mixed_fillers_and_flushes_at_eof(self):
         segments = sequential(["医学内容", " 嗯 ", "对\n对", "呃", "呢", "呀啦"])
@@ -80,18 +91,29 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(matches[-1]["terms"], ["本视频由", "感谢观看"])
 
     def test_b_allows_medical_instructions_at_the_edges(self):
-        segments = [Segment(10, 12, "就诊前请将检查报告转发给医生"),
-                    Segment(85, 89, "您可在平台订阅复诊提醒")]
-        report = audit_segments(segments, duration=90)
-        self.assertTrue(report["pass"])
-        self.assertEqual(report["hallucinations"]["B"], [])
+        for text in ("就诊前请将检查报告转发给医生", "请订阅复诊提醒", "订阅复诊提醒"):
+            with self.subTest(text=text):
+                segments = [Segment(5, 6, text), Segment(185, 186, text)]
+                report = audit_segments(segments, duration=200)
+                self.assertTrue(report["pass"])
+                self.assertEqual(report["hallucinations"]["B"], [])
 
     def test_b_recognizes_explicit_promotional_phrases(self):
         terms = ("请不吝点赞", "点赞关注", "点赞订阅", "点赞转发", "转发支持", "关注转发", "一键三连",
-                 "请订阅", "欢迎订阅", "订阅本频道", "打赏支持", "中文字幕", "本视频由", "感谢观看",
-                 "谢谢观看", "记得点赞")
+                 "欢迎订阅", "订阅本频道", "请订阅本频道", "请订阅频道", "请订阅关注", "打赏支持",
+                 "中文字幕", "本视频由", "感谢观看", "谢谢观看", "记得点赞", "字幕组")
         matches = audit_segments(sequential(terms))["hallucinations"]["B"]
-        self.assertEqual([row["terms"] for row in matches], [[term] for term in terms])
+        self.assertEqual(len(matches), len(terms))
+        for row, term in zip(matches, terms):
+            self.assertIn(term, row["terms"])
+
+    def test_b_context_flags_promotional_and_subtitle_credits_at_both_edges(self):
+        for text in ("转发一下这个视频", "转发这段视频", "字幕由某某字幕组校对", "字幕由志愿者提供",
+                     "记得订阅我们", "请点赞转发支持本频道", "欢迎订阅本频道", "中文字幕由志愿者提供"):
+            with self.subTest(text=text):
+                segments = [Segment(start, start + 1, text) for start in (5, 100, 185)]
+                matches = audit_segments(segments, duration=200)["hallucinations"]["B"]
+                self.assertEqual([row["index"] for row in matches], [0, 2])
 
     def test_c_normalizes_and_flushes_at_eof(self):
         repeated = ["「检查 A！」", "检查 a。"] * 5
@@ -134,6 +156,10 @@ class AuditTests(unittest.TestCase):
                    "01:02:03.125 --> 01:02:04.375 \t\r\n对\r\n")
         self.assertEqual(parse_srt(content), [Segment(1.25, 2.5, "第一行\n第二行"), Segment(3723.125, 3724.375, "对")])
 
+    def test_srt_preserves_prose_arrow_and_accepts_coordinates_on_indented_timing(self):
+        content = "1\n \t00:00:01,250 --> 00:00:02,500 \tX1:10  x2:20 Y1:30 y2:40 \t\n用药 --> 复查"
+        self.assertEqual(parse_srt(content), [Segment(1.25, 2.5, "用药 --> 复查")])
+
     def test_srt_rejects_an_invalid_or_out_of_order_cue(self):
         for content in (
             "1\n00:00:00,000 --> 00:00:01,000\n有效\n\n2\n无效时码\n误识别",
@@ -163,9 +189,11 @@ class AuditCliTests(unittest.TestCase):
             srt = Path(directory) / "识别.srt"
             for suffix, diagnostic in (
                 (" --> 00:00:99,000\n有效", "时间行无效"),
-                (" X1:0 X2:1\n有效", "时间行无效"),
+                (" X1:0 X2:1 junk\n有效", "时间行无效"),
+                (" X1:0 X2:1 Y1:30 Y2:40 --> 00:00:03,000\n有效", "时间行无效"),
                 ("\n有效\n2\n00:00:65,000 --> 00:00:00,000\n误识别", "正文含时码箭头"),
                 ("\n有效\n2\n00:00:01,000 --> 00:00:02,000\n下一条", "正文含时码箭头"),
+                ("\n有效\n2\n00 : 00 : 01,000 --> 无效\n下一条", "正文含时码箭头"),
             ):
                 with self.subTest(suffix=suffix):
                     srt.write_text("1\n00:00:00,000 --> 00:00:01,000" + suffix, encoding="utf-8")
@@ -173,6 +201,50 @@ class AuditCliTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertIn(diagnostic, result.stderr)
                     self.assertEqual(result.stdout, "")
+
+    def test_cli_accepts_coordinates_and_arrow_prose_and_rejects_huge_hours_without_traceback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            srt = Path(directory) / "识别.srt"
+            srt.write_text("1\n  00:00:00,000 --> 00:00:01,000 X1:10 X2:20 Y1:30 Y2:40\n用药 --> 复查",
+                           encoding="utf-8")
+            result = self.run_cli(srt)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["segment_count"], 1)
+            srt.write_text(f"00:00:00,000 --> {'9' * 310}:00:01,000\n复查", encoding="utf-8")
+            result = self.run_cli(srt)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("时间行无效", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_cli_a_and_c_compare_exact_decimal_boundaries_in_whisper_json_and_srt(self):
+        def timestamp(milliseconds):
+            return f"00:00:{milliseconds // 1000:02},{milliseconds % 1000:03}"
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for rule, text, minimum in (("A", "嗯。", 5), ("C", "按时复查", 10)):
+                for previous_end, limit, extra, blocked in (
+                    (3000, "5.0", 0, True), (3002, "5.0", 0, True), (3002, "5.0", 1, False),
+                    (3002, "5.01", -9, True), (1400, "0.8", 0, True), (1400, "0.8", 1, False),
+                ):
+                    final_start = previous_end + round(float(limit) * 1000) + extra
+                    spans = [(i * 100, i * 100 + 50) for i in range(minimum - 2)]
+                    spans += [(spans[-1][1], previous_end), (final_start, final_start + 100)]
+                    whisper = root / "whisper.json"
+                    whisper.write_text(json.dumps({"segments": [
+                        {"start": start / 1000, "end": end / 1000, "text": text} for start, end in spans
+                    ]}), encoding="utf-8")
+                    srt = root / "识别.srt"
+                    srt.write_text("\n\n".join(
+                        f"{timestamp(start)} --> {timestamp(end)}\n{text}" for start, end in spans
+                    ), encoding="utf-8")
+                    args = () if limit == "5.0" else ("--max-run-gap", limit)
+                    for transcript in (whisper, srt):
+                        with self.subTest(rule=rule, transcript=transcript.name, limit=limit, start=final_start):
+                            result = self.run_cli(transcript, *args)
+                            self.assertEqual(result.returncode, 2 if blocked else 0, result.stderr)
+                            findings = json.loads(result.stdout)["hallucinations"][rule]
+                            self.assertEqual([row["count"] for row in findings], [minimum] if blocked else [])
 
     def test_cli_max_run_gap_overrides_default_and_rejects_invalid_values(self):
         with tempfile.TemporaryDirectory() as directory:
