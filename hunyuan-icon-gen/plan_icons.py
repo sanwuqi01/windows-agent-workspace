@@ -1,19 +1,59 @@
-"""Extract icon concepts from narration text/SRT/beats JSON and build hy-image-v3.5-preview payloads.
-
-Usage:
-  python plan_icons.py <script_or_srt_or_beats> <out_icon_plan.json> [--max 4] [--seed 20261207]
-"""
+"""Compile Agent icon briefs and retain keyword planning as an offline fallback."""
 from __future__ import annotations
 
 import argparse
+from decimal import Decimal
 import json
+import math
+import os
 from pathlib import Path
 import re
 import sys
-from typing import Any
+import tempfile
+from typing import Any, Callable
 
 MODULE_DIR = Path(__file__).resolve().parent
 TOKENS = json.loads((MODULE_DIR / "tokens.json").read_text(encoding="utf-8"))
+TRACK_DEFAULTS = TOKENS["jianying_track_defaults"]
+SAFE_CORNERS = TRACK_DEFAULTS["safe_corners"]
+DEFAULT_SCALE = float(TRACK_DEFAULTS["default_scale"])
+STYLE_ID = "frosted_3d"
+DEFAULT_SEED = 20261207
+_OMITTED = object()
+OVERLAP_TOLERANCE_S = Decimal("0.000001")
+EXCLUDED_RUNTIME_TOP_DIRS = {
+    "广济医疗-医生IP-打标素材",
+    "广济-医生IP-原素材",
+    "广济-医生IP-终稿",
+    "广济-医生IP-代码动效",
+    "音效库",
+}
+
+
+def assert_external_path(
+    path: Path,
+    message: str = "严禁将图标缓存写入代码仓库目录",
+) -> None:
+    repo_root = MODULE_DIR.parent.resolve()
+    for candidate in (Path(os.path.abspath(path)), path.resolve()):
+        if candidate.is_relative_to(repo_root):
+            parts = candidate.relative_to(repo_root).parts
+            if not parts or parts[0] not in EXCLUDED_RUNTIME_TOP_DIRS:
+                raise ValueError(f"{message}：{candidate}")
+
+
+def publish_external_file(
+    target: Path,
+    write: Callable[[Path], Any],
+    *,
+    path_error: str = "严禁将图标缓存写入代码仓库目录",
+) -> None:
+    """Stage beside the destination so readers and retries see complete files."""
+    assert_external_path(target, path_error)
+    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+        staged = Path(directory) / target.name
+        write(staged)
+        staged.replace(target)
 
 # Deterministic medical & lifestyle icon concept dictionary (keyword triggers -> concrete visual object)
 CONCEPT_RULES: list[tuple[str, tuple[str, ...], str, str]] = [
@@ -59,11 +99,212 @@ def build_prompt(visual_subject: str, style_id: str | None = None) -> str:
     return f"{visual_subject}。{style}。"
 
 
+def _number(value: Any, field: str) -> float:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            if math.isfinite(value):
+                return float(value)
+        except OverflowError:
+            pass
+    raise ValueError(f"{field} 必须是有限数字")
+
+
+def _seconds(value: Any, field: str) -> Decimal:
+    # Use decimal seconds at density and overlap boundaries.
+    _number(value, field)
+    return Decimal(str(value))
+
+
+def _timed_ranges(
+    data: Any, label: str, *, kinetic: bool = False,
+) -> list[tuple[Decimal, Decimal, str]]:
+    if isinstance(data, dict):
+        keys = ("clips",) if kinetic else ("ranges", "shots", "clips")
+        present = [key for key in keys if key in data]
+        if len(present) != 1:
+            raise ValueError(f"{label} 必须指定一个时段数组（{' / '.join(keys)}）")
+        data = data[present[0]]
+    elif kinetic:
+        raise ValueError(f"{label} 必须是含 clips 数组的对象")
+    if not isinstance(data, list):
+        raise ValueError(f"{label} 必须包含有效时段数组")
+
+    ranges = []
+    for index, entry in enumerate(data, 1):
+        field = f"{label}[{index}]"
+        if not isinstance(entry, dict):
+            raise ValueError(f"{field} 必须是对象")
+        start = _seconds(entry.get("start_s"), f"{field}.start_s")
+        if "end_s" in entry:
+            end = _seconds(entry["end_s"], f"{field}.end_s")
+        else:
+            end = start + _seconds(entry.get("duration_s"), f"{field}.duration_s")
+        if end <= start:
+            raise ValueError(f"{field} 的结束时间必须晚于开始时间")
+        ranges.append((start, end, str(entry.get("id") or index)))
+    return ranges
+
+
+def _covered_seconds(ranges: list[tuple[Decimal, Decimal, str]], duration: Decimal) -> Decimal:
+    """Measure the union of avoid ranges within the episode."""
+    covered = cursor = Decimal(0)
+    for start, end, _ in sorted(ranges):
+        left, right = max(cursor, start), min(duration, end)
+        if right > left:
+            covered += right - left
+            cursor = right
+    return covered
+
+
+def _overlaps(start: Decimal, end: Decimal, other_start: Decimal, other_end: Decimal) -> bool:
+    return min(end, other_end) - max(start, other_start) > OVERLAP_TOLERANCE_S
+
+
+def compile_icon_brief(
+    brief: dict[str, Any],
+    *,
+    avoid_ranges: Any = _OMITTED,
+    kinetic_manifest: Any = _OMITTED,
+    min_gap_s: float = 6.0,
+    strict_density: bool = False,
+    base_seed: int = DEFAULT_SEED,
+) -> dict[str, Any]:
+    if not isinstance(brief, dict):
+        raise ValueError("icon_brief 必须是 JSON 对象")
+    episode_id = brief.get("episode_id")
+    if not isinstance(episode_id, str) or not episode_id.strip():
+        raise ValueError("episode_id 必须是非空字符串")
+    duration = _seconds(brief.get("duration_s"), "icon_brief.duration_s")
+    min_gap = _seconds(min_gap_s, "min_gap_s")
+    if duration < 0 or min_gap < 0:
+        raise ValueError("全片 duration_s 和 min_gap_s 必须大于等于 0")
+    items = brief.get("items")
+    if not isinstance(items, list):
+        raise ValueError("icon_brief.items 必须是数组")
+
+    avoid = _timed_ranges(avoid_ranges, "全屏避让") if avoid_ranges is not _OMITTED else []
+    kinetic = _timed_ranges(kinetic_manifest, "纯文字排版", kinetic=True) if kinetic_manifest is not _OMITTED else []
+    avoid_total = _covered_seconds(avoid, duration)
+    available = max(Decimal(0), duration - avoid_total)
+    min_count, max_count = 0, 2
+    if available >= 20:
+        min_count = max(2, int(min(available, 6 * 18) // 18))
+        max_count = min(8, max(min_count + 1, math.ceil(available / 12)))
+
+    count = len(items)
+    if count > 8:
+        raise ValueError(f"图标过密：实际 {count} 个，超过硬顶 8 个")
+    if count > max_count:
+        raise ValueError(f"图标过密：实际 {count} 个，推荐上限 {max_count} 个（可用口播 {available:g} 秒）")
+
+    compiled = []
+    seen = set()
+    for index, item in enumerate(items, 1):
+        if not isinstance(item, dict):
+            raise ValueError(f"items[{index}] 必须是对象")
+        concept = item.get("concept_id")
+        if not isinstance(concept, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", concept):
+            raise ValueError(f"items[{index}].concept_id 仅允许字母、数字、下划线和连字符")
+        # Windows treats case variants of the same cache filename as one asset.
+        cache_key = concept.casefold()
+        if cache_key in seen:
+            raise ValueError(f"同一期重复 concept_id：{concept}")
+        seen.add(cache_key)
+
+        subject = item.get("visual_subject")
+        if not isinstance(subject, str) or not 4 <= len(subject.strip()) <= 80:
+            raise ValueError(f"{concept} 的 visual_subject 必须是 4–80 字的字符串")
+        subtitle = item.get("subtitle_ref", "")
+        if not isinstance(subtitle, str):
+            raise ValueError(f"{concept} 的 subtitle_ref 必须是字符串")
+
+        start = _seconds(item.get("start_s"), f"{concept}.start_s")
+        length = _seconds(item.get("duration_s"), f"{concept}.duration_s")
+        if start < 0 or not 2.5 <= length <= 4.5:
+            raise ValueError(f"{concept} 的 start_s 必须 ≥ 0，duration_s 必须在 2.5–4.5 秒内")
+        if start + length > duration + Decimal("0.05"):
+            raise ValueError(f"{concept} 越过片尾：{start + length:g}s > {duration:g}s + 0.05s")
+
+        corner = item.get("corner")
+        if "corner" in item and (not isinstance(corner, str) or corner not in SAFE_CORNERS):
+            raise ValueError(f"{concept} 的 corner 必须属于安全角位 {', '.join(SAFE_CORNERS)}")
+        scale = _number(item.get("scale", DEFAULT_SCALE), f"{concept}.scale")
+        if scale <= 0:
+            raise ValueError(f"{concept} 的 scale 必须大于 0")
+        compiled.append({
+            "concept_id": concept,
+            "visual_subject": subject.strip(),
+            "subtitle_ref": subtitle,
+            "prompt": build_prompt(subject.strip(), STYLE_ID),
+            "size": TOKENS["size"],
+            "start_s": start,
+            "duration_s": length,
+            "corner": corner,
+            "scale": scale,
+            "key_bg": "black",
+        })
+
+    warnings = []
+    density_status = "within_range"
+    if count < min_count:
+        warning = f"density_warning：实际 {count} 个，低于推荐下限 {min_count} 个（可用口播 {available:g} 秒）"
+        if strict_density:
+            raise ValueError(warning)
+        warnings.append(warning)
+        density_status = "below_minimum"
+
+    compiled.sort(key=lambda item: item["start_s"])
+    default_corners = ("top_right", "top_left")
+    next_corner = 0
+    previous_end = None
+    previous_concept = ""
+    for index, item in enumerate(compiled):
+        concept = item["concept_id"]
+        start = item["start_s"]
+        end = start + item["duration_s"]
+        if previous_end is not None:
+            gap = start - previous_end
+            if gap < min_gap:
+                raise ValueError(f"{previous_concept} → {concept} 冷却间隔 {gap:g}s，要求至少 {min_gap:g}s 且不得重叠")
+        previous_end, previous_concept = end, concept
+        if item["corner"] is None:
+            item["corner"] = default_corners[next_corner]
+            next_corner = 1 - next_corner
+        item["seed"] = base_seed + index
+        for a, b, _ in avoid:
+            if _overlaps(start, end, a, b):
+                raise ValueError(f"{concept} 与空镜/全屏避让 {a:g}–{b:g}s 重叠")
+        for a, b, beat in kinetic:
+            if _overlaps(start, end, a, b):
+                warnings.append(f"{concept} 与纯文字排版拍 {beat}（{a:g}–{b:g}s）同屏重叠，建议用对角安全角位，避开同一侧")
+        item["start_s"] = float(start)
+        item["duration_s"] = float(item["duration_s"])
+
+    return {
+        "schema_version": 3,
+        "episode_id": episode_id.strip(),
+        "style_id": STYLE_ID,
+        "model": TOKENS["model"],
+        "pacing_summary": {
+            "duration_s": float(duration),
+            "avoid_total_s": float(avoid_total),
+            "available_s": float(available),
+            "min_recommended": min_count,
+            "max_recommended": max_count,
+            "actual_count": count,
+            "min_gap_s": float(min_gap),
+            "density_status": density_status,
+        },
+        "warnings": warnings,
+        "items": compiled,
+    }
+
+
 def plan_icons_from_text(
     text: str,
     *,
     max_icons: int = 4,
-    base_seed: int = 20261207,
+    base_seed: int = DEFAULT_SEED,
     style_id: str | None = None,
     ab_test: bool = False,
 ) -> dict[str, Any]:
@@ -124,15 +365,56 @@ def plan_icons_from_text(
     }
 
 
+def _write_plan(path: Path | None, data: dict[str, Any]) -> bool:
+    rendered = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    if path is None or str(path) == "-":
+        print(rendered, end="")
+        return False
+    path_error = "禁止将生成的图标计划数据写入代码仓库目录，请改用外部工作目录或 stdout"
+    assert_external_path(path, path_error)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    publish_external_file(
+        path, lambda staged: staged.write_text(rendered, encoding="utf-8", newline="\n"),
+        path_error=path_error,
+    )
+    return True
+
+
+def compile_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="编译 Agent 图标提案，校验动态密度、冷却间隔和避障时段")
+    parser.add_argument("brief_json", type=Path, help="Agent 根据本期完整 SRT 提炼的 icon_brief.json")
+    parser.add_argument("output_json", type=Path, help="外部 icon_placements.json（用 '-' 输出到 stdout）")
+    parser.add_argument("--avoid-ranges", type=Path, help="AI 空镜和重拍等全屏避让时段")
+    parser.add_argument("--kinetic-manifest", type=Path, help="纯文字排版 kinetic_manifest.json，只提示同屏")
+    parser.add_argument("--min-gap", type=float, default=6.0, help="相邻图标上一条结束到下一条开始的最小秒数")
+    parser.add_argument("--strict-density", action="store_true", help="不足推荐下限时拦截")
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="首个图标的固定随机种子")
+    args = parser.parse_args(argv)
+
+    brief = json.loads(args.brief_json.read_text(encoding="utf-8-sig"))
+    avoid = json.loads(args.avoid_ranges.read_text(encoding="utf-8-sig")) if args.avoid_ranges else _OMITTED
+    kinetic = json.loads(args.kinetic_manifest.read_text(encoding="utf-8-sig")) if args.kinetic_manifest else _OMITTED
+    placements = compile_icon_brief(
+        brief, avoid_ranges=avoid, kinetic_manifest=kinetic,
+        min_gap_s=args.min_gap, strict_density=args.strict_density, base_seed=args.seed,
+    )
+    if _write_plan(args.output_json, placements):
+        print(f"ICON_COMPILE_OK: {len(placements['items'])} icons -> {args.output_json}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="根据口播文稿/SRT/beats自动规划腾讯混元高级感透明图标")
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list and args_list[0] == "compile":
+        return compile_main(args_list[1:])
+    parser = argparse.ArgumentParser(description="离线兜底：用关键词从口播文稿/SRT/beats 规划混元图标")
     parser.add_argument("input_file", type=Path, help="口播文稿 .txt / .srt / beats .json")
     parser.add_argument("output_json", nargs="?", type=Path, help="可选：输出 icon_plan.json 路径（省略或用 '-' 则仅输出到 stdout，本机零落盘）")
     parser.add_argument("--max", type=int, default=4, dest="max_icons", help="最多规划概念数（默认 4）")
-    parser.add_argument("--seed", type=int, default=20261207, help="固定随机种子以保证风格复现")
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="固定随机种子以保证风格复现")
     parser.add_argument("--style", choices=("frosted_3d",), default=None, help="已锁定唯一风格 frosted_3d")
-    parser.add_argument("--ab-test", action="store_true", help="对同一概念同时输出全部3套风格用于对比测试")
-    args = parser.parse_args(argv)
+    parser.add_argument("--ab-test", action="store_true", help="兼容旧参数，输出当前配置中的全部风格")
+    args = parser.parse_args(args_list)
 
     text = _extract_plain_text(args.input_file)
     plan = plan_icons_from_text(
@@ -142,16 +424,7 @@ def main(argv: list[str] | None = None) -> int:
         style_id=args.style,
         ab_test=args.ab_test,
     )
-    rendered = json.dumps(plan, ensure_ascii=False, indent=2) + "\n"
-    if not args.output_json or str(args.output_json) == "-":
-        print(rendered, end="")
-    else:
-        # Guard against accidentally writing data into the git repository directory
-        resolved = args.output_json.resolve()
-        if MODULE_DIR in resolved.parents:
-            raise ValueError("禁止将生成的图标计划数据写入代码仓库目录，请改用外部工作目录或 stdout")
-        args.output_json.parent.mkdir(parents=True, exist_ok=True)
-        args.output_json.write_text(rendered, encoding="utf-8")
+    if _write_plan(args.output_json, plan):
         print(f"ICON_PLAN_OK: {len(plan['icons'])} icons -> {args.output_json}")
     return 0
 

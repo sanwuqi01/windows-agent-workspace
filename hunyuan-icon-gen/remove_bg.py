@@ -14,6 +14,8 @@ import shutil
 import subprocess
 import sys
 
+from plan_icons import assert_external_path
+
 
 def find_ffmpeg() -> str:
     for candidate in (
@@ -39,6 +41,7 @@ def key_icon_to_transparent_png(
         raise FileNotFoundError(f"输入图片不存在：{input_path}")
     if bg not in ("black", "white"):
         raise ValueError("bg 仅支持 black 或 white")
+    assert_external_path(output_path, "禁止将生成的透明图标写入代码仓库目录")
     key_hex = "0x000000" if bg == "black" else "0xFFFFFF"
     output_path.parent.mkdir(parents=True, exist_ok=True)
     vf = (

@@ -16,7 +16,7 @@
 | 筷子 AI 空镜与封面（仅走已登录 Edge CDP，先 `probe`） | `kuaizi-empty-shot\...\storyboard.mjs` & `generate.mjs` | `kuaizi-empty-shot\WORKSPACE.md` |
 | 透明背景多方向重点词纯文字排版（`#FFF589` + 10种逐段差异动效 + 从容慢节奏 + 防裁切自适应） | `kinetic-typography\run.cmd` | `kinetic-typography\AGENT.md` · `kinetic-typography\tokens.json` |
 | 高级感通用文字动效音效库与剪映自动上轨（联动 `kinetic_manifest.json`，零手动贴音效） | `kinetic-sfx\run.cmd` | `kinetic-sfx\AGENT.md` · `kinetic-sfx\catalog.json` |
-| 腾讯混元图标识别与透明去背（`hy-image-v3.5-preview` + 512px RGBA PNG） | `hunyuan-icon-gen\run.cmd` | `hunyuan-icon-gen\AGENT.md` · `hunyuan-icon-gen\tokens.json` |
+| 腾讯混元 v3 口播图标（动态密度、空镜与重拍避让、跨期缓存、512px RGBA） | `hunyuan-icon-gen\run.cmd compile` → `inject --auto-generate --shared-cache` | `hunyuan-icon-gen\AGENT.md` · `hunyuan-icon-gen\tokens.json` |
 | 五段章节进度条窄条 MP4（**严禁多期合并成一条**，每期独立对齐本期字幕生成 1 条分段铺轨） | `chapter-progress-bar\run.cmd` | `chapter-progress-bar\AGENT.md` |
 | 空镜/动效轨回填剪映、草稿结构校验、更新 `交付清单.json` | `python scripts\draft_compose.py` | `scripts\README.md` |
 | 交付看板核验（读取 `交付清单.json` + SHA-256） | `cut-workbench-dashboard`（`/api/cut-workbench/dashboard-v3`） | `cut-workbench-dashboard\README.md` |
@@ -30,6 +30,7 @@
 - 按回执的 `notes` 人工复听识别有分歧或有空档的片段。交付前用 `check-receipt` 核验通过的 `schema_version=2` 回执，复核各期 `cut_index`、`cut_id` 与证据绑定，并实时读取当前计划及各期磁盘证据、重算 SHA-256。旧版回执、期号缺失或不符、证据丢失或哈希变化时重新执行 `verify`。
 - 目录名 `talking-head-auot-cut` 为既有拼写，保留不改名。
 - 筷子空镜**唯一四段式**：`<口播原句压成一句>，<≤15字机制锚点>。生成合适的3D医学科普动画，画面里不要出现任何文字。`（写实空景改为 `写实摄影空镜`，并加 `画面里不要出现人物`；禁写镜头/打光/色调/画幅词；空镜零真人；新主题先试 1 条抽帧再放量）。
+- 需要口播图标时，Agent 通读本期完整 SRT，提炼具象实体并写 `icon_brief.json`。用 `run.cmd compile` 结合空镜、重拍时段校验动态密度和落点，由 `inject --auto-generate --shared-cache` 复用缓存或生图、去背，再铺入独立的「图标叠加」轨。
 - 旧版带背景 `code_shots` 代码动效已下架停用（默认关闭）；禁止在 DSH 生产中传入 `--allow-legacy-code-shots`。
 
 ## 3. 五条不可绕过红线

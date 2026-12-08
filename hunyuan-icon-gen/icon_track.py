@@ -11,24 +11,29 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from functools import cache
 import json
+import math
 import os
 from pathlib import Path
+import re
+import shutil
 import sys
 import urllib.error
 import urllib.request
 import uuid
-from typing import Any
+from typing import Any, Callable
 
+from plan_icons import (
+    DEFAULT_SCALE, SAFE_CORNERS, TOKENS, TRACK_DEFAULTS,
+    EXCLUDED_RUNTIME_TOP_DIRS as EXCLUDED_RUNTIME_TOP_DIRS,
+    assert_external_path as _assert_outside_repo,
+    publish_external_file as _publish_file,
+)
 from remove_bg import key_icon_to_transparent_png
 
-MODULE_DIR = Path(__file__).resolve().parent
-TOKENS = json.loads((MODULE_DIR / "tokens.json").read_text(encoding="utf-8"))
-TRACK_DEFAULTS = TOKENS["jianying_track_defaults"]
 TRACK_NAME = TRACK_DEFAULTS["track_name"]
 RENDER_INDEX = int(TRACK_DEFAULTS["render_index"])
-DEFAULT_SCALE = float(TRACK_DEFAULTS["default_scale"])
-SAFE_CORNERS: dict[str, dict[str, int]] = TRACK_DEFAULTS["safe_corners"]
 DEFAULT_CONFIG_PATH = Path.home() / ".dsh" / "hunyuan_icon.json"
 
 CANVAS_W = 1080.0
@@ -41,26 +46,12 @@ def px_to_jianying_transform(x_px: float, y_px: float) -> tuple[float, float]:
     return tx, ty
 
 
-EXCLUDED_RUNTIME_TOP_DIRS = {
-    "广济医疗-医生IP-打标素材",
-    "广济-医生IP-原素材",
-    "广济-医生IP-终稿",
-    "广济-医生IP-代码动效",
-    "音效库",
-}
-
-
-def _assert_outside_repo(path: Path) -> None:
-    resolved = path.resolve()
-    repo_root = MODULE_DIR.parent.resolve()
-    if resolved == repo_root or repo_root in resolved.parents:
-        try:
-            rel = resolved.relative_to(repo_root)
-            if rel.parts and rel.parts[0] in EXCLUDED_RUNTIME_TOP_DIRS:
-                return
-        except ValueError:
-            pass
-        raise ValueError(f"严禁将图标缓存写入代码仓库目录：{resolved}")
+def _alpha_cache_path(cache_dir: Path, concept: str) -> Path:
+    if not concept or re.search(r'[<>:"/\\|?*\x00-\x1f]', concept):
+        raise ValueError(f"concept_id 无法作为缓存文件名：{concept!r}")
+    path = cache_dir / f"{concept}_alpha.png"
+    _assert_outside_repo(path)
+    return path
 
 
 def load_http_config(
@@ -122,7 +113,8 @@ def _call_cloudbase_http(
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        err_text = exc.read().decode("utf-8", errors="replace")[:300]
+        with exc:
+            err_text = exc.read().decode("utf-8", errors="replace")[:300]
         raise ValueError(f"CloudBase HTTP 生图失败（HTTP {exc.code}）：{err_text}") from exc
     if not isinstance(payload, dict) or payload.get("ok") is False or payload.get("error"):
         raise ValueError(f"CloudBase 生图返回异常：{payload}")
@@ -149,7 +141,7 @@ def generate_icons_via_http(
     results: list[dict[str, Any]] = []
     for idx, icon in enumerate(icons):
         concept = str(icon.get("concept_id") or f"icon_{idx + 1}").strip()
-        alpha_path = cache_dir / f"{concept}_alpha.png"
+        alpha_path = _alpha_cache_path(cache_dir, concept)
         if alpha_path.is_file():
             results.append({
                 "concept_id": concept,
@@ -179,6 +171,7 @@ def generate_icons_via_http(
         alpha_png = _materialize_alpha_icon(
             {"concept_id": concept, "source": resp["tempFileURL"], "key_bg": "black"},
             cache_dir,
+            refresh_source=True,
         )
         results.append({
             "concept_id": concept,
@@ -197,36 +190,49 @@ def _materialize_alpha_icon(
     item: dict[str, Any],
     cache_dir: Path,
     *,
-    http_config: tuple[str, str] | None = None,
+    get_http_config: Callable[[], tuple[str, str]] | None = None,
+    shared_cache: Path | None = None,
+    refresh_source: bool = False,
 ) -> Path:
     concept = str(item.get("concept_id") or "icon").strip()
-    alpha_path = cache_dir / f"{concept}_alpha.png"
+    alpha_path = _alpha_cache_path(cache_dir, concept)
     source = str(item.get("source") or "").strip()
+    shared_path = None
 
-    if not source and item.get("prompt") and http_config is not None:
+    if not source and item.get("prompt") and (get_http_config is not None or shared_cache is not None):
         if alpha_path.is_file():
             return alpha_path
-        endpoint, token = http_config
-        resp = _call_cloudbase_http(
-            endpoint=endpoint,
-            token=token,
-            prompt=str(item["prompt"]).strip(),
-            concept_id=concept,
-            size=str(item.get("size") or TOKENS.get("size", "1024x1024")),
-            seed=item.get("seed") if isinstance(item.get("seed"), int) else None,
-        )
-        source = resp["tempFileURL"]
+        if shared_cache is not None:
+            shared_path = _alpha_cache_path(shared_cache, concept)
+            if shared_path.is_file():
+                _publish_file(alpha_path, lambda staged: shutil.copyfile(shared_path, staged))
+                return alpha_path
+        if get_http_config is not None:
+            endpoint, token = get_http_config()
+            resp = _call_cloudbase_http(
+                endpoint=endpoint,
+                token=token,
+                prompt=str(item["prompt"]).strip(),
+                concept_id=concept,
+                size=str(item.get("size") or TOKENS.get("size", "1024x1024")),
+                seed=item.get("seed") if isinstance(item.get("seed"), int) else None,
+            )
+            source = resp["tempFileURL"]
+            refresh_source = True
 
     if not source:
         raise ValueError(f"图标项缺少 source（URL 或本地路径，或启用 --auto-generate + prompt）：{concept}")
 
     if source.startswith(("https://", "http://")):
-        ext = Path(source.split("?", 1)[0]).suffix.lower() or ".jpg"
+        ext = Path(source.split("?", 1)[0]).suffix.lower()
+        if not re.fullmatch(r"\.[a-z0-9]+", ext):
+            ext = ".jpg"
         raw_path = cache_dir / f"{concept}_raw{ext}"
-        if not raw_path.is_file():
+        _assert_outside_repo(raw_path)
+        if refresh_source or not raw_path.is_file():
             req = urllib.request.Request(source, headers={"User-Agent": "hunyuan-icon-gen/2.1"})
             with urllib.request.urlopen(req, timeout=30) as resp:
-                raw_path.write_bytes(resp.read())
+                _publish_file(raw_path, lambda staged: staged.write_bytes(resp.read()))
     else:
         raw_path = Path(source)
         if not raw_path.is_file():
@@ -236,12 +242,17 @@ def _materialize_alpha_icon(
         return raw_path
 
     if not alpha_path.is_file():
-        key_icon_to_transparent_png(
-            raw_path,
-            alpha_path,
-            bg=str(item.get("key_bg", "black")),
-            size=int(TOKENS.get("output_png_size", 512)),
-        )
+        def render_alpha(staged: Path) -> None:
+            key_icon_to_transparent_png(
+                raw_path, staged,
+                bg=str(item.get("key_bg", "black")),
+                size=int(TOKENS.get("output_png_size", 512)),
+            )
+            if shared_path is not None:
+                shared_path.parent.mkdir(parents=True, exist_ok=True)
+                _publish_file(shared_path, lambda target: shutil.copyfile(staged, target))
+
+        _publish_file(alpha_path, render_alpha)
     return alpha_path
 
 
@@ -252,18 +263,25 @@ def inject_icon_track(
     cache_dir: Path,
     output_path: Path | None = None,
     http_config: tuple[str, str] | None = None,
+    shared_cache: Path | None = None,
+    get_http_config: Callable[[], tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     _assert_outside_repo(cache_dir)
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    if shared_cache is not None:
+        _assert_outside_repo(shared_cache)
+    target = output_path or draft_content_path
+    _assert_outside_repo(target)
+    if http_config is not None:
+        get_http_config = lambda: http_config
 
-    raw = draft_content_path.read_bytes().decode("utf-8-sig")
-    if not raw.lstrip().startswith("{"):
+    raw = draft_content_path.read_bytes()
+    if not raw.startswith(b"{"):
         raise ValueError(f"草稿已加密或非 JSON，禁止写入：{draft_content_path}")
-    draft = json.loads(raw)
+    draft = json.loads(raw.decode("utf-8"))
 
     items = placements.get("items")
-    if not isinstance(items, list) or not items:
-        raise ValueError("icon_placements 缺少非空 items 数组")
+    if not isinstance(items, list) or (not items and placements.get("schema_version") != 3):
+        raise ValueError("icon_placements 缺少有效 items 数组")
 
     # Sort and validate zero overlap
     sorted_items = sorted(items, key=lambda x: float(x["start_s"]))
@@ -298,10 +316,12 @@ def inject_icon_track(
     manifest_items = []
     icon_size = int(TOKENS.get("output_png_size", 512))
 
+    if sorted_items:
+        cache_dir.mkdir(parents=True, exist_ok=True)
     for item in sorted_items:
         start_s = float(item["start_s"])
         duration_s = float(item["duration_s"])
-        if start_s < 0 or duration_s <= 0:
+        if not math.isfinite(start_s + duration_s) or start_s < 0 or duration_s <= 0:
             raise ValueError(f"无效时码：start_s={start_s}, duration_s={duration_s}")
 
         corner = str(item.get("corner", "top_right"))
@@ -310,8 +330,12 @@ def inject_icon_track(
         pos = SAFE_CORNERS[corner]
         tx, ty = px_to_jianying_transform(pos["x_px"], pos["y_px"])
         scale = float(item.get("scale", DEFAULT_SCALE))
+        if not math.isfinite(scale) or scale <= 0:
+            raise ValueError(f"无效 scale：{scale}")
 
-        alpha_png = _materialize_alpha_icon(item, cache_dir, http_config=http_config)
+        alpha_png = _materialize_alpha_icon(
+            item, cache_dir, get_http_config=get_http_config, shared_cache=shared_cache,
+        )
         mat_id = str(uuid.uuid4()).upper()
         speed_id = str(uuid.uuid4()).upper()
         start_us = int(round(start_s * 1_000_000))
@@ -362,18 +386,19 @@ def inject_icon_track(
             "transform": {"x": tx, "y": ty},
         })
 
-    draft["tracks"].append({
-        "id": str(uuid.uuid4()).upper(),
-        "type": "video",
-        "name": TRACK_NAME,
-        "attribute": 0,
-        "flag": 0,
-        "segments": new_segments,
-        "hunyuan_icon_managed": True,
-    })
+    if new_segments:
+        draft["tracks"].append({
+            "id": str(uuid.uuid4()).upper(),
+            "type": "video",
+            "name": TRACK_NAME,
+            "attribute": 0,
+            "flag": 0,
+            "segments": new_segments,
+            "hunyuan_icon_managed": True,
+        })
 
-    target = output_path or draft_content_path
-    target.write_text(json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8")
+    rendered = json.dumps(draft, ensure_ascii=False, indent=2)
+    _publish_file(target, lambda staged: staged.write_text(rendered, encoding="utf-8", newline="\n"))
     return {"track_name": TRACK_NAME, "render_index": RENDER_INDEX, "count": len(manifest_items), "items": manifest_items}
 
 
@@ -388,19 +413,22 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument("--token", default=None, help="X-Icon-Token 口令（默认读 CLOUDBASE_ICON_TOKEN 或 ~/.dsh/hunyuan_icon.json）")
         parser.add_argument("--config", type=Path, default=None, help="可选：非仓库本机配置文件路径")
         parsed = parser.parse_args(args_list[1:])
+        if parsed.out_manifest:
+            _assert_outside_repo(parsed.out_manifest)
         endpoint, token = load_http_config(parsed.endpoint, parsed.token, parsed.config)
         plan = json.loads(parsed.plan_json.read_text(encoding="utf-8-sig"))
         res = generate_icons_via_http(plan, cache_dir=parsed.cache_dir, endpoint=endpoint, token=token)
         if parsed.out_manifest:
-            _assert_outside_repo(parsed.out_manifest)
             parsed.out_manifest.parent.mkdir(parents=True, exist_ok=True)
-            parsed.out_manifest.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+            rendered = json.dumps(res, ensure_ascii=False, indent=2)
+            _publish_file(parsed.out_manifest, lambda staged: staged.write_text(rendered, encoding="utf-8", newline="\n"))
         print(f"ICON_HTTP_GENERATED: {res['count']} icons -> {parsed.cache_dir}")
         return 0
 
     parser = argparse.ArgumentParser(description="形态2：下载去背混元图标并幂等注入剪映独立「图标叠加」轨")
     parser.add_argument("placements_json", type=Path, help="图标落点计划 JSON")
     parser.add_argument("--cache-dir", type=Path, required=True, help="外部当期图标缓存目录（严禁指向仓库内）")
+    parser.add_argument("--shared-cache", type=Path, help="可选：外部跨期缓存目录，按 concept_id 复用去背图标")
     parser.add_argument("--draft", type=Path, required=True, help="目标明文 draft_content.json")
     parser.add_argument("--auto-generate", action="store_true", help="若落点项仅含 prompt 无 source，则自动调 CloudBase HTTP 生图")
     parser.add_argument("--endpoint", default=None, help="可选：CloudBase HTTP 触发 URL")
@@ -408,9 +436,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", type=Path, default=None, help="可选：非仓库本机配置文件路径")
     args = parser.parse_args(args_list)
 
-    http_cfg = load_http_config(args.endpoint, args.token, args.config) if args.auto_generate else None
+    @cache
+    def get_http_config() -> tuple[str, str]:
+        return load_http_config(args.endpoint, args.token, args.config)
+
     placements = json.loads(args.placements_json.read_text(encoding="utf-8-sig"))
-    res = inject_icon_track(args.draft, placements, cache_dir=args.cache_dir, http_config=http_cfg)
+    res = inject_icon_track(
+        args.draft, placements, cache_dir=args.cache_dir, shared_cache=args.shared_cache,
+        get_http_config=get_http_config if args.auto_generate else None,
+    )
     print(f"ICON_TRACK_INJECTED: {res['count']} icons -> {args.draft} (track={res['track_name']}, render_index={res['render_index']})")
     return 0
 
