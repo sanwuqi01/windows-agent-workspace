@@ -24,12 +24,9 @@ POLLUTION_CONTEXTS = (
     re.compile(r"(?:请|欢迎|记得)?订阅(?:我的|我们的|本|这个)?频道|(?:请|欢迎|记得)订阅(?:我们|关注|视频)"),
 )
 FORWARDING_CONTEXT = re.compile(r"转发(?:一下|给)?(?:这[个条部段]|本)?视频")
-FORWARDING_CLAUSE_BREAK = re.compile(r"[，。！？；,.!?;．]")
-PROMOTIONAL_WORDS = re.compile(r"点赞|关注|订阅|打赏|三连|本频道")
-MEDICAL_RECIPIENT = re.compile(r".{0,12}给(?:医生|大夫|主任|护士|主治|门诊|医院)")
-CONSULTATION_CONTEXT = re.compile(r"(?:就诊|复诊|问诊).{0,12}$")
-CONSULTATION_RECIPIENT = re.compile(r".{0,16}给(?:医生|大夫|主任|护士)")
-POLLUTION_CLAUSE_BREAK = re.compile(r"[。！？!?；;]|[.．](?!\d)")
+PROMOTIONAL_WORDS = re.compile(r"点赞|打赏|三连|本频道|订阅频道|关注我|关注本|关注公")
+MEDICAL_RECIPIENT = re.compile(r"[^给]*给(?:医生|大夫|主任|护士|主治|门诊|医院)")
+POLLUTION_CLAUSE_BREAK = re.compile(r"[。！？；.!?;．]")
 EDGE_SECONDS = 60
 DEFAULT_MAX_RUN_GAP_S = 5.0
 TIMESTAMP = r"([0-9]{2,6}):([0-5][0-9]):([0-5][0-9])[,.]([0-9]{3})"
@@ -45,8 +42,11 @@ HIDDEN_CATEGORIES = frozenset({"Cc", "Cf"})
 VARIATION_SELECTORS = re.compile(r"[\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 NUMERIC_MARK = re.compile(r"\.(?=\d)|[+-](?=\.?\d)|(?<=\d)[~/:](?=\.?\d)")
 NUMERIC_START = re.compile(r"[+-]?\.?\d")
-SPACED_NUMERIC_CONNECTOR = re.compile(r"(?<=\d)\s*([-~/:])\s*(?=\.?\d)")
-SPACED_NUMERIC_SIGN = re.compile(r"(?<!\d)([+-])\s*(?=\.?\d)")
+HWS = r"[ \t\u00a0\u3000]"
+NON_HORIZONTAL_WHITESPACE = re.compile(rf"(?!{HWS})\s")
+SPACED_NUMERIC_CONNECTOR = re.compile(rf"(?<=\d){HWS}*([–~/:]){HWS}*(?=\.?\d)")
+SPACED_NUMERIC_DASH = re.compile(rf"(?<=\d)(?:-{HWS}*|{HWS}+-{HWS}+)(?=\.?\d)")
+SPACED_NUMERIC_SIGN = re.compile(rf"(?<!\d)([+-]){HWS}*(?=\.?\d)")
 
 
 @dataclass(frozen=True)
@@ -59,13 +59,16 @@ class Segment:
 def norm(text: str) -> str:
     """Normalize transcript text while preserving numeric marks and boundaries."""
     text = VARIATION_SELECTORS.sub("", SRT_STYLE.sub("", text))
-    # Whitespace controls still separate numbers, even though the controls themselves are removed.
-    text = "".join(" " if char.isspace() else char for char in text
-                   if char.isspace() or category(char) not in HIDDEN_CATEGORIES)
+    text = "".join(char for char in text if char.isspace() or category(char) not in HIDDEN_CATEGORIES)
+    text = NON_HORIZONTAL_WHITESPACE.sub("\n", text)
+    # Keep explicit dashes and potential minus signs distinct through width normalization.
+    text = text.replace("－", "–").replace("‑", "−")
     text = normalize("NFC", normalize("NFKC", text)).casefold()
-    text = "".join("~" if char in "〜〰⁓∼" else "-" if char == "−" or category(char) == "Pd" else char
+    text = "".join("~" if char in "〜〰⁓∼" else "–" if char != "-" and category(char) == "Pd" else char
                    for char in text)
     text = SPACED_NUMERIC_CONNECTOR.sub(r"\1", text)
+    text = text.replace("–", "-").replace("−", "-")
+    text = SPACED_NUMERIC_DASH.sub("-", text)
     text = SPACED_NUMERIC_SIGN.sub(r"\1", text)
     result = []
     discarded_separator = False
@@ -189,34 +192,24 @@ def _run_findings(segments: list[Segment], keys: list[str], minimum: int, max_ru
     return findings
 
 
-def _mask_medical_forwarding(clause: str) -> str:
-    if PROMOTIONAL_WORDS.search(clause):
-        return clause
-    # Stop the recipient search at the next forwarding action in the clause.
-    parts = clause.split("转发")
-    pieces = [parts[0]]
-    for before, after in zip(parts, parts[1:]):
-        medical = FORWARDING_CONTEXT.match("转发" + after) and (
-            MEDICAL_RECIPIENT.match(after) or (
-                CONSULTATION_CONTEXT.search(before) and CONSULTATION_RECIPIENT.match(after)
-            )
-        )
-        pieces.extend((" " if medical else "转发", after))
-    return "".join(pieces)
+def _promotional_forwarding(searchable: str) -> str | None:
+    for clause in searchable.split("\n"):
+        promotional = PROMOTIONAL_WORDS.search(clause)
+        # Each forwarding action can only use the first recipient in its own text.
+        for after in clause.split("转发")[1:]:
+            forwarding = FORWARDING_CONTEXT.match("转发" + after)
+            if forwarding and (promotional or not MEDICAL_RECIPIENT.match(after)):
+                return forwarding[0]
+    return None
 
 
 def _pollution_terms(text: str) -> list[str]:
     clauses = POLLUTION_CLAUSE_BREAK.split(SRT_STYLE.sub("", text))
     searchable = "\n".join(norm(clause) for clause in clauses)
     terms = [term for term in POLLUTION_TERMS if term in searchable]
-    # Commas can interrupt a forwarding phrase but always end the recipient search.
-    forwarding_text = "\n".join(
-        "".join(_mask_medical_forwarding(norm(part)) for part in FORWARDING_CLAUSE_BREAK.split(clause))
-        for clause in clauses
-    )
-    forwarding = FORWARDING_CONTEXT.search(forwarding_text)
+    forwarding = _promotional_forwarding(searchable)
     if forwarding is not None:
-        terms.append(forwarding[0])
+        terms.append(forwarding)
     for pattern in POLLUTION_CONTEXTS:
         match = pattern.search(searchable)
         if match and match[0] not in terms:

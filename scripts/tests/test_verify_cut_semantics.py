@@ -72,6 +72,8 @@ class VerifyCutTests(unittest.TestCase):
             ("骨密度T值2.5", "骨密度T值−2.5", (1, 0)),
             ("骨密度T值2.5", "骨密度T值− 2.5", (1, 0)),
             ("骨密度T值-2.5", "骨密度T值− 2.5", (0, 1)),
+            ("3-2.5", "请参照图3\n−2.5是这次骨密度T值", (1, 0)),
+            ("-2.5是这次骨密度T值", "请参照图3\n−2.5是这次骨密度T值", (0, 1)),
             ("1-2天", "1 －2天", (0, 1)), ("1 －2天", "1-2天", (0, 1)),
             ("5毫克", "每次٣5毫克", (1, 0)), ("每次٣", "每次٣5毫克", (1, 0)),
             ("每次5", "每次5٣毫克", (1, 0)), ("٣毫克", "每次5٣毫克", (1, 0)),
@@ -277,22 +279,26 @@ class VerifyCutTests(unittest.TestCase):
                 self.assertIs(receipt["pass"], matched)
                 self.assertEqual(len(receipt["notes"]), notes)
 
-    def test_visible_adjacent_cues_can_split_a_numeric_range(self):
-        plan = self.write_json("range.json", {"cuts": [{"must_present": ["1-2天"], "must_absent": ["12天"]}]})
-        for first, second in (("1–", "2天"), ("1", "-2天")):
-            with self.subTest(first=first, second=second):
-                primary = self.write("range.srt", f"00:00:00,000 --> 00:00:01,000\n{first}\n\n"
-                                     f"00:00:01,000 --> 00:00:02,000\n{second}")
-                self.assertTrue(verify_plan(plan, [primary])["pass"])
-
-    def test_cli_srt_keeps_separate_numbers_in_adjacent_visible_cues(self):
-        content = ("00:00:00,000 --> 00:00:01,000\n请看图3\n\n"
-                   "00:00:01,100 --> 00:00:02,000\n1.5毫克是单次用量")
-        primary = self.write("primary.srt", content)
-        secondary = self.write("secondary.srt", content)
-        for phrase, exit_codes in (("1.5毫克", (0, 1)), ("31.5毫克", (1, 0))):
+    def test_cli_srt_joins_split_numbers_and_preserves_boundaries_between_adjacent_cues(self):
+        cases = (
+            ("1", "-2天", "1-2天", (0, 1)),
+            ("1–", "2天", "1-2天", (0, 1)),
+            ("1–", "2天", "12天", (1, 0)),
+            ("剂量为1.", "5毫克", "1.5毫克", (0, 1)),
+            ("剂量为1", ".5毫克", "1.5毫克", (0, 1)),
+            ("剂量为1．", "5毫克", "1.5毫克", (0, 1)),
+            ("剂量为1", "．5毫克", "1.5毫克", (0, 1)),
+            ("请看图3", "1.5毫克是单次用量", "1.5毫克", (0, 1)),
+            ("请看图3", "1.5毫克是单次用量", "31.5毫克", (1, 0)),
+            ("检查", "CT", "检查CT", (0, 1)),
+        )
+        for first, second, phrase, exit_codes in cases:
+            content = (f"00:00:00,000 --> 00:00:01,000\n{first}\n\n"
+                       f"00:00:01,100 --> 00:00:02,000\n{second}")
+            primary = self.write("primary.srt", content)
+            secondary = self.write("secondary.srt", content)
             for rule, exit_code in zip(("must_present", "must_absent"), exit_codes):
-                with self.subTest(phrase=phrase, rule=rule):
+                with self.subTest(first=first, second=second, phrase=phrase, rule=rule):
                     plan = self.write_json("numeric.json", {"cuts": [{rule: [phrase]}]})
                     result = self.run_cli("verify", plan, primary, "--asr-secondary", secondary)
                     self.assertEqual(result.returncode, exit_code, result.stderr)

@@ -22,6 +22,7 @@ class AuditTests(unittest.TestCase):
             ("１～２", "1~2"), ("１／２", "1/2"), ("１：２", "1:2"),
             ("1.5-2.0", "1.5-2.0"), ("1 － 2", "1-2"), ("～按时／复查！", "按时复查"),
             ("1 －2天", "1-2天"), ("1- 2天", "1-2天"), ("1 - 2天", "1-2天"),
+            ("1\t–\u00a02天", "1-2天"), ("1\u3000−\t2天", "1-2天"), ("1‑ 2天", "1-2天"),
             ("1 ~ 2", "1~2"), ("1 / 2", "1/2"), ("1 : 2", "1:2"),
             (".5毫克", ".5毫克"), ("每次．5毫克", "每次.5毫克"), ("−复查〜", "复查"),
             ("骨密度T值−2.5", "骨密度t值-2.5"), ("骨密度T值＋2.5", "骨密度t值+2.5"),
@@ -46,10 +47,21 @@ class AuditTests(unittest.TestCase):
             ("请看图3。1.5 毫克是单次用量。", "请看图3 1.5毫克是单次用量"),
             ("请看图3 1.5毫克", "请看图3 1.5毫克"),
             ("3，  、\t.5", "3 .5"), ("3。−.5", "3 -.5"), ("3。＋1", "3 +1"),
-            ("3. 1.5", "3 1.5"), ("3\r\n1.5", "3 1.5"), ("3。 -2", "3 -2"),
+            ("3. 1.5", "3 1.5"), ("3\r\n1.5", "3 1.5"), ("3 -2", "3 -2"),
+            ("3。 -2", "3 -2"), ("3 −2", "3 -2"), ("3 ‑2", "3 -2"),
+            ("请参照图3\n−2.5是这次骨密度T值", "请参照图3 -2.5是这次骨密度t值"),
+            ("骨密度T值−\n2.5", "骨密度t值2.5"),
         ):
             with self.subTest(source=source):
                 self.assertEqual(norm(source), expected)
+
+    def test_norm_never_folds_numeric_connectors_across_line_breaks(self):
+        for line_break in ("\r", "\n", "\r\n"):
+            for separator in "-−‑–—－~〜～/:":
+                with self.subTest(line_break=line_break, separator=separator):
+                    expected = "1 -2" if separator in "-−‑–—－" else "1 2"
+                    self.assertEqual(norm(f"1{line_break}{separator}2"), expected)
+                    self.assertEqual(norm(f"1{separator}{line_break}2"), "1 2")
 
     def test_norm_casefolds_unicode(self):
         self.assertEqual(norm("Straße"), "strasse")
@@ -118,6 +130,7 @@ class AuditTests(unittest.TestCase):
         for text in (
             "就诊前请将检查报告转发给医生", "就诊前请转发这个视频给医生，方便评估步态",
             "请转发这个视频给门诊", "复诊时请转发这个视频供本次步态的评估和记录给护士",
+            "请转发，这个视频给医生", "请先订阅复诊提醒，再转发这个视频给医生",
             "请订阅复诊提醒", "订阅复诊提醒",
         ):
             with self.subTest(text=text):
@@ -150,11 +163,13 @@ class AuditTests(unittest.TestCase):
         for text, term in (
             *((f"请转发这个视频给家人{separator}给医生看检查报告", "转发这个视频")
               for separator in "，。！？；,.!?;"),
+            *((f"请转发这个视频{separator}给医生看检查报告", "转发这个视频")
+              for separator in "。！？；.!?;"),
+            ("请转发这个视频给家人给医生看检查报告", "转发这个视频"),
             *((f"{word}后请转发这个视频给医生", "转发这个视频")
-              for word in ("点赞", "关注", "订阅", "打赏", "三连", "本频道")),
+              for word in ("点赞", "打赏", "三连", "本频道", "订阅频道", "关注我", "关注本", "关注公")),
             ("请关注转发这个视频给医生", "关注转发"),
             ("请转发支持这个视频给医生", "转发支持"),
-            ("请转发，这个视频给医生", "转发这个视频"),
             ("转发这个视频再将检查报告转发给医生", "转发这个视频"),
             ("转发这个视频给医生，请订阅我的频道", "请订阅我的频道"),
         ):
@@ -233,6 +248,8 @@ class AuditCliTests(unittest.TestCase):
 
     def test_cli_b_medical_forwarding_in_whisper_json_and_srt(self):
         cases = (
+            ("请把您关注的动作录下来并转发这个视频给医生", 0, None),
+            ("请转发这个，视频给医生", 0, None),
             ("就诊前请点赞转发这个视频给医生，方便评估步态", 2, "点赞转发"),
             ("请转发这个视频给家人，给医生看检查报告", 2, "转发这个视频"),
             ("就诊前请转发这个视频给医生，方便评估步态", 0, None),

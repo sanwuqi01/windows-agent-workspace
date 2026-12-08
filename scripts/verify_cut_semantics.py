@@ -128,6 +128,15 @@ def _check_phrases(cut: dict, name: str, primary: list[str], secondary: list[str
                     receipt["notes"].append(f"{name} · 「{phrase}」仅{source}识别听到，请人工复听")
 
 
+def _srt_cue_separator(prev_raw: str, next_raw: str) -> str:
+    previous, following = prev_raw.rstrip(), next_raw.lstrip()
+    if re.search(r"\d[.．]$", previous) and re.match(r"\d", following):
+        return ""
+    if re.search(r"\d$", previous) and re.match(r"(?:[.．]|[-−‑–—－~〜～/:][.．]?)\d", following):
+        return ""
+    return " "
+
+
 def _srt_chunks(segments: list[Segment], max_gap_s: float, label: str, notes: list[str]) -> list[str]:
     chunks = []
     current = []
@@ -143,11 +152,13 @@ def _srt_chunks(segments: list[Segment], max_gap_s: float, label: str, notes: li
                 notes.append(f"{label} · SRT 空档 {covered_end:.3f}–{segment.start:.3f}s"
                              f"（{gap_us / 1_000_000:.3f}s），请人工复听")
             if gap_us > max_gap_us:
-                chunks.append(norm(" ".join(current)))
+                chunks.append(norm("".join(current)))
                 current = []
+        if current:
+            current.append(_srt_cue_separator(current[-1], segment.text))
         current.append(segment.text)
         covered_end = segment.end if covered_end is None else max(covered_end, segment.end)
-    chunks.append(norm(" ".join(current)))
+    chunks.append(norm("".join(current)))
     return [chunk for chunk in chunks if chunk]
 
 
