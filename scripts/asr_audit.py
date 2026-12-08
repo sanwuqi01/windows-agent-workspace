@@ -24,7 +24,7 @@ POLLUTION_CONTEXTS = (
     re.compile(r"(?:请|欢迎|记得)?订阅(?:我的|我们的|本|这个)?频道|(?:请|欢迎|记得)订阅(?:我们|关注|视频)"),
 )
 FORWARDING_CONTEXT = re.compile(r"转发(?:一下|给)?(?:这[个条部段]|本)?视频")
-PROMOTIONAL_WORDS = re.compile(r"请关注|请订阅|关注并|订阅并|点赞|打赏|三连|本频道|订阅频道|关注我|关注本|关注公")
+PROMOTIONAL_WORDS = re.compile(r"关注并|订阅并|点赞|打赏|三连|本频道|订阅频道|关注我|关注本|关注公")
 MEDICAL_RECIPIENT = re.compile(r"(?:发)?给(?:医生|大夫|主任|护士|主治|门诊|医院)")
 POLLUTION_CLAUSE_BREAK = re.compile(r"[。！？；.!?;．]")
 EDGE_SECONDS = 60
