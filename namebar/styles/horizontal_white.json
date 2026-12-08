@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "horizontal_white",
+  "label": "横条·白底蓝字",
+  "layout": "horizontal",
+  "card": {
+    "box": [
+      66,
+      1222,
+      766,
+      212
+    ],
+    "radius": 40,
+    "fill": "white",
+    "border": "border",
+    "border_width": 2
+  },
+  "logo": {
+    "center": [
+      148,
+      1328
+    ],
+    "diameter": 136
+  },
+  "name": {
+    "box": [
+      243,
+      1235,
+      557,
+      88
+    ],
+    "size": 74,
+    "min_size": 58,
+    "color": "primary"
+  },
+  "details": {
+    "box": [
+      243,
+      1350,
+      557,
+      67
+    ],
+    "size": 34,
+    "min_size": 24,
+    "color": "muted"
+  },
+  "accent": {
+    "box": [
+      243,
+      1333,
+      180,
+      6
+    ],
+    "color": "accent"
+  }
+}

@@ -23,6 +23,7 @@ CODE_DIRS = {
     "kinetic-typography", "kinetic-typography/tests",
     "kinetic-sfx", "kinetic-sfx/tests",
     "hunyuan-icon-gen", "hunyuan-icon-gen/cloudbase_function", "hunyuan-icon-gen/tests",
+    "namebar", "namebar/tests",
 }
 ASSETS = {
     "AGENTS.md", "README.md", "docs/dsh-storyboard.md", "medical-motion/docs/visual-system.md",
@@ -35,6 +36,12 @@ ASSETS = {
     "kinetic-sfx/catalog.json",
     "hunyuan-icon-gen/tokens.json",
     "hunyuan-icon-gen/cloudbase_function/package.json",
+    "namebar/tokens.json", "namebar/assets/logo.png",
+    "namebar/styles/vertical_upright_name_left.json",
+    "namebar/styles/vertical_upright_name_right.json",
+    "namebar/styles/horizontal_blue.json",
+    "namebar/styles/horizontal_white.json",
+    "namebar/styles/horizontal_duotone.json",
 }
 ASSETS.update("medical-motion/styles/视频包装效果-竖屏-纸感/" + name for name in
               ("tokens.json", "theme.css", "template.html", "README.md"))

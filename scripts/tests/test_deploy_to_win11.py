@@ -11,11 +11,19 @@ import deploy_to_win11 as deploy
 
 class DeployTests(unittest.TestCase):
     def test_only_managed_sources(self):
-        for name in ("scripts/draft_compose.py", "tools/dsh-worker.ps1", "medical-motion/templates.py"):
+        for name in ("scripts/draft_compose.py", "tools/dsh-worker.ps1", "medical-motion/templates.py",
+                     "namebar/paths.py", "namebar/assets/logo.png", "namebar/AGENT.md",
+                     "namebar/cli.py", "namebar/png.py", "namebar/namebar.py", "namebar/namebar_track.py",
+                     "namebar/run.cmd", "namebar/tests/test_namebar.py", "namebar/tokens.json",
+                     "namebar/styles/vertical_upright_name_left.json", "namebar/styles/vertical_upright_name_right.json",
+                     "namebar/styles/horizontal_blue.json", "namebar/styles/horizontal_white.json",
+                     "namebar/styles/horizontal_duotone.json"):
             self.assertTrue(deploy.managed(name))
         for name in ("tools/worker.patch.yml", "_edge_live/session.js", ".workbench/core.py",
                      "medical-motion/fonts/regular.otf", "medical-motion/outputs/shot.js",
-                     "scripts/交付清单.json", "cut-workbench-dashboard/credentials.json", "scripts/input.mp4"):
+                     "scripts/交付清单.json", "cut-workbench-dashboard/credentials.json", "scripts/input.mp4",
+                     "namebar/avoid_ranges.json", "namebar/preview.png", "namebar/assets/output.png",
+                     "namebar/styles/custom.json", "namebar/tests/sample_draft.json"):
             self.assertFalse(deploy.managed(name))
 
     def test_dry_run_never_connects(self):

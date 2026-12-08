@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "id": "horizontal_duotone",
+  "label": "横条·蓝墨双色",
+  "layout": "horizontal",
+  "card": {
+    "box": [
+      66,
+      1222,
+      766,
+      212
+    ],
+    "radius": 40,
+    "fill": "ink",
+    "border": null,
+    "border_width": 0
+  },
+  "logo": {
+    "center": [
+      148,
+      1328
+    ],
+    "diameter": 136
+  },
+  "name": {
+    "box": [
+      262,
+      1235,
+      538,
+      88
+    ],
+    "size": 74,
+    "min_size": 58,
+    "color": "white"
+  },
+  "details": {
+    "box": [
+      262,
+      1350,
+      538,
+      67
+    ],
+    "size": 34,
+    "min_size": 24,
+    "color": "#A8B7C8"
+  },
+  "accent": {
+    "box": [
+      262,
+      1333,
+      180,
+      6
+    ],
+    "color": "accent"
+  },
+  "split": {
+    "width": 175,
+    "fill": "bright",
+    "rule_width": 4,
+    "rule_color": "accent"
+  }
+}

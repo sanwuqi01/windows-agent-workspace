@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "vertical_upright_name_left",
+  "label": "竖排直立·姓名在左",
+  "layout": "vertical",
+  "card": {
+    "box": [
+      68,
+      450,
+      260,
+      838
+    ],
+    "radius": 38,
+    "fill": "white",
+    "border": "border",
+    "border_width": 2
+  },
+  "logo": {
+    "center": [
+      198,
+      517
+    ],
+    "diameter": 150
+  },
+  "name": {
+    "box": [
+      85,
+      610,
+      102,
+      646
+    ],
+    "size": 92,
+    "min_size": 82,
+    "color": "primary",
+    "four_char_size": 84,
+    "tracking": 7
+  },
+  "details": {
+    "box": [
+      209,
+      610,
+      102,
+      646
+    ],
+    "size": 34,
+    "min_size": 24,
+    "color": "muted",
+    "tracking": 2
+  },
+  "accent": {
+    "box": [
+      194,
+      617,
+      8,
+      620
+    ],
+    "color": "accent"
+  }
+}
