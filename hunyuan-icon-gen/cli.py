@@ -16,9 +16,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     sub, rest = args[0].lower(), args[1:]
     if sub == "compile":
-        return plan_icons.main(["compile", *rest])
+        return plan_icons.compile_main(rest)
     if sub == "plan":
-        return plan_icons.main(rest)
+        return plan_icons.legacy_plan_main(rest)
     if sub == "alpha":
         return remove_bg.main(rest)
     if sub == "generate":

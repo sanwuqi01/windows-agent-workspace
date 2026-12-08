@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import argparse
-from decimal import Decimal
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 import json
 import math
 import os
@@ -20,7 +21,11 @@ DEFAULT_SCALE = float(TRACK_DEFAULTS["default_scale"])
 STYLE_ID = "frosted_3d"
 DEFAULT_SEED = 20261207
 _OMITTED = object()
-OVERLAP_TOLERANCE_S = Decimal("0.000001")
+US_PER_SECOND = 1_000_000
+MAX_SECONDS = 86_400
+MIN_ICON_US = 2_500_000
+TAIL_TOLERANCE_S = Decimal("0.05")
+MAX_SECONDS_PRECISION = 1000
 EXCLUDED_RUNTIME_TOP_DIRS = {
     "广济医疗-医生IP-打标素材",
     "广济-医生IP-原素材",
@@ -53,7 +58,7 @@ def publish_external_file(
     with tempfile.TemporaryDirectory(dir=target.parent) as directory:
         staged = Path(directory) / target.name
         write(staged)
-        staged.replace(target)
+        os.replace(staged, target)
 
 # Deterministic medical & lifestyle icon concept dictionary (keyword triggers -> concrete visual object)
 CONCEPT_RULES: list[tuple[str, tuple[str, ...], str, str]] = [
@@ -99,20 +104,132 @@ def build_prompt(visual_subject: str, style_id: str | None = None) -> str:
     return f"{visual_subject}。{style}。"
 
 
+def read_plan_json(path: Path) -> Any:
+    try:
+        return json.loads(
+            path.read_text(encoding="utf-8-sig"),
+            parse_float=Decimal, parse_int=Decimal, parse_constant=Decimal,
+        )
+    except InvalidOperation as exc:
+        raise ValueError(f"{path} 含无法解析的数字") from exc
+
+
+def _seconds(value: Any, field: str) -> Decimal:
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        raise ValueError(f"{field} 必须是有限数字")
+    seconds = value if isinstance(value, Decimal) else Decimal(str(value))
+    if not seconds.is_finite():
+        raise ValueError(f"{field} 必须是有限数字")
+    if seconds.copy_abs() > MAX_SECONDS:
+        raise ValueError(f"{field} 超出 ±{MAX_SECONDS} 秒范围：{seconds}")
+    if Decimal("-0.0000005") < seconds < 0:
+        raise ValueError(f"{field} 的负值小于半微秒：{seconds}")
+    if seconds and seconds.as_tuple().exponent < -MAX_SECONDS_PRECISION:
+        raise ValueError(f"{field} 的小数精度超出范围：{seconds}")
+    return seconds if seconds else Decimal(0)
+
+
+def _to_us(seconds: Decimal) -> int:
+    # scaleb and addition must preserve input precision through the rounding boundary.
+    with localcontext() as ctx:
+        ctx.prec = MAX_SECONDS_PRECISION + 12
+        return int(seconds.scaleb(6).to_integral_value(rounding=ROUND_HALF_UP))
+
+
+def _format_us(microseconds: int) -> str:
+    return f"{Decimal(microseconds).scaleb(-6).normalize():f}"
+
+
 def _number(value: Any, field: str) -> float:
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
+    if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
         try:
-            if math.isfinite(value):
-                return float(value)
-        except OverflowError:
+            number = float(value)
+            if math.isfinite(number):
+                return number
+        except (OverflowError, ValueError):
             pass
     raise ValueError(f"{field} 必须是有限数字")
 
 
-def _seconds(value: Any, field: str) -> Decimal:
-    # Use decimal seconds at density and overlap boundaries.
-    _number(value, field)
-    return Decimal(str(value))
+def validated_concept_id(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", value):
+        raise ValueError(f"{field}.concept_id 仅允许 1–64 个英文字母、数字、下划线和连字符")
+    return value
+
+
+@dataclass(frozen=True)
+class Placement:
+    item: dict[str, Any]
+    start_us: int
+    end_us: int
+
+
+def validate_placements(
+    items: list, *, duration_s: Decimal | None, min_gap_s: Decimal,
+    max_count: int = 8, strict: bool = True,
+) -> list[Placement]:
+    """Validate placement endpoints in the same units that Jianying writes."""
+    if strict and len(items) > 8:
+        raise ValueError(f"图标过密：实际 {len(items)} 个，超过硬顶 8 个")
+    if strict and len(items) > max_count:
+        raise ValueError(f"图标过密：实际 {len(items)} 个，推荐上限 {max_count} 个")
+    if min_gap_s < 0:
+        raise ValueError("min_gap_s 必须大于等于 0")
+
+    seen = set()
+    placements = []
+    duration_us = _to_us(duration_s) if duration_s is not None else None
+    for index, item in enumerate(items, 1):
+        field = f"items[{index}]"
+        if not isinstance(item, dict):
+            raise ValueError(f"{field} 必须是对象")
+        if strict:
+            concept = validated_concept_id(item.get("concept_id"), field)
+            identity = concept.lower()
+            if identity in seen:
+                raise ValueError(f"同一期重复 concept_id：{concept}")
+            seen.add(identity)
+        else:
+            concept = item.get("concept_id") or field
+
+        start, length = item.get("start_s"), item.get("duration_s")
+        if not strict:
+            try:
+                start = Decimal(start) if isinstance(start, str) else start
+                length = Decimal(length) if isinstance(length, str) else length
+            except InvalidOperation as exc:
+                raise ValueError(f"{concept} 的 start_s 和 duration_s 必须是有限数字") from exc
+        start = _seconds(start, f"{concept}.start_s")
+        length = _seconds(length, f"{concept}.duration_s")
+        if start < 0:
+            raise ValueError(f"{concept} 的 start_s 必须 ≥ 0")
+        if strict and not Decimal("2.5") <= length <= Decimal("4.5"):
+            raise ValueError(f"{concept} 的 duration_s 必须在 2.5–4.5 秒内")
+        if length <= 0:
+            raise ValueError(f"{concept} 的 duration_s 必须大于 0")
+
+        with localcontext() as ctx:
+            ctx.prec = MAX_SECONDS_PRECISION + 12
+            end = _seconds(start + length, f"{concept}.start_s + duration_s")
+            if duration_s is not None and end > duration_s + TAIL_TOLERANCE_S:
+                raise ValueError(f"{concept} 越过片尾：{end:g}s > {duration_s:g}s + 0.05s")
+        start_us, end_us = _to_us(start), _to_us(end)
+        if duration_us is not None:
+            end_us = min(end_us, duration_us)
+        if end_us - start_us < (MIN_ICON_US if strict else 1):
+            raise ValueError(f"{concept} 的 duration_s 在微秒取整或片尾裁剪后过短")
+        placements.append(Placement(item, start_us, end_us))
+
+    placements.sort(key=lambda placement: placement.start_us)
+    min_gap_us = _to_us(min_gap_s)
+    for previous, current in zip(placements, placements[1:]):
+        gap = current.start_us - previous.end_us
+        if gap < min_gap_us:
+            raise ValueError(
+                f"{previous.item.get('concept_id')} → {current.item.get('concept_id')} "
+                f"冷却间隔 {_format_us(gap)}s，要求至少 {_format_us(min_gap_us)}s 且不得重叠"
+            )
+    return placements
 
 
 def _timed_ranges(
@@ -135,12 +252,28 @@ def _timed_ranges(
         if not isinstance(entry, dict):
             raise ValueError(f"{field} 必须是对象")
         start = _seconds(entry.get("start_s"), f"{field}.start_s")
-        if "end_s" in entry:
-            end = _seconds(entry["end_s"], f"{field}.end_s")
-        else:
-            end = start + _seconds(entry.get("duration_s"), f"{field}.duration_s")
-        if end <= start:
-            raise ValueError(f"{field} 的结束时间必须晚于开始时间")
+        end_value = entry.get("end_s")
+        length_value = entry.get("duration_s")
+        both = "end_s" in entry and "duration_s" in entry
+        with localcontext() as ctx:
+            ctx.prec = MAX_SECONDS_PRECISION + 12
+            computed = f"{start} + {length_value!s}（无法计算）"
+            try:
+                if "duration_s" in entry or "end_s" not in entry:
+                    length = _seconds(length_value, f"{field}.duration_s")
+                    computed = start + length
+                    if length <= 0:
+                        raise ValueError(f"{field}.duration_s 必须大于 0")
+                    _seconds(computed, f"{field}.start_s + duration_s")
+                end = _seconds(end_value, f"{field}.end_s") if "end_s" in entry else computed
+                if end <= start:
+                    raise ValueError(f"{field} 的结束时间必须晚于开始时间")
+                if both and abs(computed - end) > Decimal("0.001"):
+                    raise ValueError("两种结束时间相差超过 0.001 秒")
+            except ValueError as exc:
+                if both:
+                    raise ValueError(f"{field} end_s={end_value!s}, start_s + duration_s={computed}：{exc}") from exc
+                raise
         ranges.append((start, end, str(entry.get("id") or index)))
     return ranges
 
@@ -156,8 +289,22 @@ def _covered_seconds(ranges: list[tuple[Decimal, Decimal, str]], duration: Decim
     return covered
 
 
-def _overlaps(start: Decimal, end: Decimal, other_start: Decimal, other_end: Decimal) -> bool:
-    return min(end, other_end) - max(start, other_start) > OVERLAP_TOLERANCE_S
+def _ranges_us(ranges: list[tuple[Decimal, Decimal, str]]) -> list[tuple[int, int, str]]:
+    result = []
+    for start, end, label in ranges:
+        start_us, end_us = _to_us(start), _to_us(end)
+        if start_us < end_us:
+            result.append((start_us, end_us, label))
+    return result
+
+
+def check_avoid_ranges(placement: Placement, ranges: list[tuple[int, int, str]]) -> None:
+    for start, end, _ in ranges:
+        if placement.start_us < end and start < placement.end_us:
+            concept = placement.item["concept_id"]
+            raise ValueError(
+                f"{concept} 与空镜/全屏避让 {_format_us(start)}–{_format_us(end)}s 重叠"
+            )
 
 
 def compile_icon_brief(
@@ -165,7 +312,7 @@ def compile_icon_brief(
     *,
     avoid_ranges: Any = _OMITTED,
     kinetic_manifest: Any = _OMITTED,
-    min_gap_s: float = 6.0,
+    min_gap_s: Decimal | float = Decimal(6),
     strict_density: bool = False,
     base_seed: int = DEFAULT_SEED,
 ) -> dict[str, Any]:
@@ -184,66 +331,20 @@ def compile_icon_brief(
 
     avoid = _timed_ranges(avoid_ranges, "全屏避让") if avoid_ranges is not _OMITTED else []
     kinetic = _timed_ranges(kinetic_manifest, "纯文字排版", kinetic=True) if kinetic_manifest is not _OMITTED else []
-    avoid_total = _covered_seconds(avoid, duration)
-    available = max(Decimal(0), duration - avoid_total)
-    min_count, max_count = 0, 2
-    if available >= 20:
-        min_count = max(2, int(min(available, 6 * 18) // 18))
-        max_count = min(8, max(min_count + 1, math.ceil(available / 12)))
+    # Density uses the original decimal thresholds. Timing checks use the rounded endpoints.
+    with localcontext() as ctx:
+        ctx.prec = MAX_SECONDS_PRECISION + 12
+        avoid_total = _covered_seconds(avoid, duration)
+        available = duration - avoid_total
+        min_count, max_count = 0, 2
+        if available >= 20:
+            min_count = max(2, int(min(available, 6 * 18) // 18))
+            max_count = min(8, max(min_count + 1, math.ceil(available / 12)))
 
-    count = len(items)
-    if count > 8:
-        raise ValueError(f"图标过密：实际 {count} 个，超过硬顶 8 个")
-    if count > max_count:
-        raise ValueError(f"图标过密：实际 {count} 个，推荐上限 {max_count} 个（可用口播 {available:g} 秒）")
-
+    valid = validate_placements(items, duration_s=duration, min_gap_s=min_gap, max_count=max_count)
+    avoid_us, kinetic_us = _ranges_us(avoid), _ranges_us(kinetic)
     compiled = []
-    seen = set()
-    for index, item in enumerate(items, 1):
-        if not isinstance(item, dict):
-            raise ValueError(f"items[{index}] 必须是对象")
-        concept = item.get("concept_id")
-        if not isinstance(concept, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", concept):
-            raise ValueError(f"items[{index}].concept_id 仅允许字母、数字、下划线和连字符")
-        # Windows treats case variants of the same cache filename as one asset.
-        cache_key = concept.casefold()
-        if cache_key in seen:
-            raise ValueError(f"同一期重复 concept_id：{concept}")
-        seen.add(cache_key)
-
-        subject = item.get("visual_subject")
-        if not isinstance(subject, str) or not 4 <= len(subject.strip()) <= 80:
-            raise ValueError(f"{concept} 的 visual_subject 必须是 4–80 字的字符串")
-        subtitle = item.get("subtitle_ref", "")
-        if not isinstance(subtitle, str):
-            raise ValueError(f"{concept} 的 subtitle_ref 必须是字符串")
-
-        start = _seconds(item.get("start_s"), f"{concept}.start_s")
-        length = _seconds(item.get("duration_s"), f"{concept}.duration_s")
-        if start < 0 or not 2.5 <= length <= 4.5:
-            raise ValueError(f"{concept} 的 start_s 必须 ≥ 0，duration_s 必须在 2.5–4.5 秒内")
-        if start + length > duration + Decimal("0.05"):
-            raise ValueError(f"{concept} 越过片尾：{start + length:g}s > {duration:g}s + 0.05s")
-
-        corner = item.get("corner")
-        if "corner" in item and (not isinstance(corner, str) or corner not in SAFE_CORNERS):
-            raise ValueError(f"{concept} 的 corner 必须属于安全角位 {', '.join(SAFE_CORNERS)}")
-        scale = _number(item.get("scale", DEFAULT_SCALE), f"{concept}.scale")
-        if scale <= 0:
-            raise ValueError(f"{concept} 的 scale 必须大于 0")
-        compiled.append({
-            "concept_id": concept,
-            "visual_subject": subject.strip(),
-            "subtitle_ref": subtitle,
-            "prompt": build_prompt(subject.strip(), STYLE_ID),
-            "size": TOKENS["size"],
-            "start_s": start,
-            "duration_s": length,
-            "corner": corner,
-            "scale": scale,
-            "key_bg": "black",
-        })
-
+    count = len(valid)
     warnings = []
     density_status = "within_range"
     if count < min_count:
@@ -253,32 +354,47 @@ def compile_icon_brief(
         warnings.append(warning)
         density_status = "below_minimum"
 
-    compiled.sort(key=lambda item: item["start_s"])
     default_corners = ("top_right", "top_left")
     next_corner = 0
-    previous_end = None
-    previous_concept = ""
-    for index, item in enumerate(compiled):
+    for index, placement in enumerate(valid):
+        item = placement.item
         concept = item["concept_id"]
-        start = item["start_s"]
-        end = start + item["duration_s"]
-        if previous_end is not None:
-            gap = start - previous_end
-            if gap < min_gap:
-                raise ValueError(f"{previous_concept} → {concept} 冷却间隔 {gap:g}s，要求至少 {min_gap:g}s 且不得重叠")
-        previous_end, previous_concept = end, concept
-        if item["corner"] is None:
-            item["corner"] = default_corners[next_corner]
+        subject = item.get("visual_subject")
+        if not isinstance(subject, str) or not 4 <= len(subject.strip()) <= 80:
+            raise ValueError(f"{concept} 的 visual_subject 必须是 4–80 字的字符串")
+        subtitle = item.get("subtitle_ref", "")
+        if not isinstance(subtitle, str):
+            raise ValueError(f"{concept} 的 subtitle_ref 必须是字符串")
+
+        corner = item.get("corner")
+        if "corner" in item and (not isinstance(corner, str) or corner not in SAFE_CORNERS):
+            raise ValueError(f"{concept} 的 corner 必须属于安全角位 {', '.join(SAFE_CORNERS)}")
+        scale = _number(item.get("scale", DEFAULT_SCALE), f"{concept}.scale")
+        if scale <= 0:
+            raise ValueError(f"{concept} 的 scale 必须大于 0")
+        if corner is None:
+            corner = default_corners[next_corner]
             next_corner = 1 - next_corner
-        item["seed"] = base_seed + index
-        for a, b, _ in avoid:
-            if _overlaps(start, end, a, b):
-                raise ValueError(f"{concept} 与空镜/全屏避让 {a:g}–{b:g}s 重叠")
-        for a, b, beat in kinetic:
-            if _overlaps(start, end, a, b):
-                warnings.append(f"{concept} 与纯文字排版拍 {beat}（{a:g}–{b:g}s）同屏重叠，建议用对角安全角位，避开同一侧")
-        item["start_s"] = float(start)
-        item["duration_s"] = float(item["duration_s"])
+        check_avoid_ranges(placement, avoid_us)
+        for start, end, beat in kinetic_us:
+            if placement.start_us < end and start < placement.end_us:
+                warnings.append(
+                    f"{concept} 与纯文字排版拍 {beat}（{_format_us(start)}–{_format_us(end)}s）"
+                    "同屏重叠，建议用对角安全角位，避开同一侧"
+                )
+        compiled.append({
+            "concept_id": concept,
+            "visual_subject": subject.strip(),
+            "subtitle_ref": subtitle,
+            "prompt": build_prompt(subject.strip(), STYLE_ID),
+            "size": TOKENS["size"],
+            "start_s": placement.start_us / US_PER_SECOND,
+            "duration_s": (placement.end_us - placement.start_us) / US_PER_SECOND,
+            "corner": corner,
+            "scale": scale,
+            "key_bg": "black",
+            "seed": base_seed + index,
+        })
 
     return {
         "schema_version": 3,
@@ -292,11 +408,15 @@ def compile_icon_brief(
             "min_recommended": min_count,
             "max_recommended": max_count,
             "actual_count": count,
-            "min_gap_s": float(min_gap),
+            "min_gap_s": _to_us(min_gap) / US_PER_SECOND,
             "density_status": density_status,
         },
         "warnings": warnings,
         "items": compiled,
+        **({"avoid_ranges": [
+            {"start_s": start / US_PER_SECOND, "end_s": end / US_PER_SECOND}
+            for start, end, _ in avoid_us
+        ]} if avoid_us else {}),
     }
 
 
@@ -380,20 +500,27 @@ def _write_plan(path: Path | None, data: dict[str, Any]) -> bool:
     return True
 
 
+def _decimal_argument(value: str) -> Decimal:
+    try:
+        return Decimal(value)
+    except InvalidOperation as exc:
+        raise argparse.ArgumentTypeError(f"无效秒数：{value}") from exc
+
+
 def compile_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="编译 Agent 图标提案，校验动态密度、冷却间隔和避障时段")
     parser.add_argument("brief_json", type=Path, help="Agent 根据本期完整 SRT 提炼的 icon_brief.json")
     parser.add_argument("output_json", type=Path, help="外部 icon_placements.json（用 '-' 输出到 stdout）")
     parser.add_argument("--avoid-ranges", type=Path, help="AI 空镜和重拍等全屏避让时段")
     parser.add_argument("--kinetic-manifest", type=Path, help="纯文字排版 kinetic_manifest.json，只提示同屏")
-    parser.add_argument("--min-gap", type=float, default=6.0, help="相邻图标上一条结束到下一条开始的最小秒数")
+    parser.add_argument("--min-gap", type=_decimal_argument, default=Decimal(6), help="相邻图标上一条结束到下一条开始的最小秒数")
     parser.add_argument("--strict-density", action="store_true", help="不足推荐下限时拦截")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="首个图标的固定随机种子")
     args = parser.parse_args(argv)
 
-    brief = json.loads(args.brief_json.read_text(encoding="utf-8-sig"))
-    avoid = json.loads(args.avoid_ranges.read_text(encoding="utf-8-sig")) if args.avoid_ranges else _OMITTED
-    kinetic = json.loads(args.kinetic_manifest.read_text(encoding="utf-8-sig")) if args.kinetic_manifest else _OMITTED
+    brief = read_plan_json(args.brief_json)
+    avoid = read_plan_json(args.avoid_ranges) if args.avoid_ranges else _OMITTED
+    kinetic = read_plan_json(args.kinetic_manifest) if args.kinetic_manifest else _OMITTED
     placements = compile_icon_brief(
         brief, avoid_ranges=avoid, kinetic_manifest=kinetic,
         min_gap_s=args.min_gap, strict_density=args.strict_density, base_seed=args.seed,
@@ -403,10 +530,7 @@ def compile_main(argv: list[str]) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    args_list = list(sys.argv[1:] if argv is None else argv)
-    if args_list and args_list[0] == "compile":
-        return compile_main(args_list[1:])
+def legacy_plan_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="离线兜底：用关键词从口播文稿/SRT/beats 规划混元图标")
     parser.add_argument("input_file", type=Path, help="口播文稿 .txt / .srt / beats .json")
     parser.add_argument("output_json", nargs="?", type=Path, help="可选：输出 icon_plan.json 路径（省略或用 '-' 则仅输出到 stdout，本机零落盘）")
@@ -414,7 +538,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="固定随机种子以保证风格复现")
     parser.add_argument("--style", choices=("frosted_3d",), default=None, help="已锁定唯一风格 frosted_3d")
     parser.add_argument("--ab-test", action="store_true", help="兼容旧参数，输出当前配置中的全部风格")
-    args = parser.parse_args(args_list)
+    args = parser.parse_args(argv)
 
     text = _extract_plain_text(args.input_file)
     plan = plan_icons_from_text(
@@ -427,6 +551,13 @@ def main(argv: list[str] | None = None) -> int:
     if _write_plan(args.output_json, plan):
         print(f"ICON_PLAN_OK: {len(plan['icons'])} icons -> {args.output_json}")
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "compile":
+        return compile_main(args[1:])
+    return legacy_plan_main(args)
 
 
 if __name__ == "__main__":
