@@ -130,7 +130,7 @@ def _check_phrases(cut: dict, name: str, primary: list[str], secondary: list[str
 
 def _srt_cue_separator(prev_raw: str, next_raw: str) -> str:
     previous, following = prev_raw.rstrip(), next_raw.lstrip()
-    if re.search(r"\d[.．]$", previous) and re.match(r"\d", following):
+    if re.search(r"\d[-–—－~〜～/:]$", previous) and re.match(r"\d", following):
         return ""
     if re.search(r"\d$", previous) and re.match(r"(?:[.．]|[-−‑–—－~〜～/:][.．]?)\d", following):
         return ""

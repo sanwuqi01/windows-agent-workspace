@@ -24,8 +24,8 @@ POLLUTION_CONTEXTS = (
     re.compile(r"(?:请|欢迎|记得)?订阅(?:我的|我们的|本|这个)?频道|(?:请|欢迎|记得)订阅(?:我们|关注|视频)"),
 )
 FORWARDING_CONTEXT = re.compile(r"转发(?:一下|给)?(?:这[个条部段]|本)?视频")
-PROMOTIONAL_WORDS = re.compile(r"点赞|打赏|三连|本频道|订阅频道|关注我|关注本|关注公")
-MEDICAL_RECIPIENT = re.compile(r"[^给]*给(?:医生|大夫|主任|护士|主治|门诊|医院)")
+PROMOTIONAL_WORDS = re.compile(r"请关注|请订阅|关注并|订阅并|点赞|打赏|三连|本频道|订阅频道|关注我|关注本|关注公")
+MEDICAL_RECIPIENT = re.compile(r"(?:发)?给(?:医生|大夫|主任|护士|主治|门诊|医院)")
 POLLUTION_CLAUSE_BREAK = re.compile(r"[。！？；.!?;．]")
 EDGE_SECONDS = 60
 DEFAULT_MAX_RUN_GAP_S = 5.0
@@ -195,10 +195,8 @@ def _run_findings(segments: list[Segment], keys: list[str], minimum: int, max_ru
 def _promotional_forwarding(searchable: str) -> str | None:
     for clause in searchable.split("\n"):
         promotional = PROMOTIONAL_WORDS.search(clause)
-        # Each forwarding action can only use the first recipient in its own text.
-        for after in clause.split("转发")[1:]:
-            forwarding = FORWARDING_CONTEXT.match("转发" + after)
-            if forwarding and (promotional or not MEDICAL_RECIPIENT.match(after)):
+        for forwarding in FORWARDING_CONTEXT.finditer(clause):
+            if promotional or not MEDICAL_RECIPIENT.match(clause, forwarding.end()):
                 return forwarding[0]
     return None
 
