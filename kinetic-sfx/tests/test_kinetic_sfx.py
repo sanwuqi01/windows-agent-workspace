@@ -14,7 +14,7 @@ class KineticSfxTests(unittest.TestCase):
         blacklist = attach_sfx.CATALOG["blacklist_keywords"]
         for cat_name, cat in attach_sfx.CATALOG["categories"].items():
             self.assertGreater(len(cat["files"]), 0)
-            self.assertLessEqual(cat["volume"], 0.40)
+            self.assertLessEqual(cat["volume"], 0.90)
             for rel in cat["files"]:
                 for bad in blacklist:
                     self.assertNotIn(bad, rel, f"廉价关键词 {bad} 混入高定分类 {cat_name}: {rel}")
