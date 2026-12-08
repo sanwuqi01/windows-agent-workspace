@@ -14,12 +14,12 @@ from unicodedata import category, east_asian_width, normalize
 
 if __package__:
     from .asr_audit import (
-        HIDDEN_CATEGORIES, Segment, is_nonnegative_number, norm, parse_srt, read_json,
+        Segment, is_nonnegative_number, norm, parse_srt, read_json,
         seconds_to_microseconds, write_report,
     )
 else:
     from asr_audit import (
-        HIDDEN_CATEGORIES, Segment, is_nonnegative_number, norm, parse_srt, read_json,
+        Segment, is_nonnegative_number, norm, parse_srt, read_json,
         seconds_to_microseconds, write_report,
     )
 
@@ -28,6 +28,7 @@ DEFAULT_CAPTION_HARD_LIMIT = 13
 DEFAULT_MAX_GAP_S = 0.8
 GAP_TOLERANCE_S = 0.1
 RECEIPT_SCHEMA_VERSION = 2
+NUM_BOUND = r"[0-9./:+\-~]"
 EVIDENCE_LABELS = {"primary": "主识别", "secondary": "副识别", "captions": "字幕"}
 EVIDENCE_KEYS = {"primary": "asr_primary", "secondary": "asr_secondary", "captions": "captions_json"}
 MULTICUT_OWNERSHIP_HINT = "多期校验请在 plan.json 逐期绑定证据路径或在文件名中携带 cut id"
@@ -54,6 +55,7 @@ def visual_width(text: str) -> float:
     base = ""
     join_emoji = False
     previous_hangul = ""
+    has_visible_base = False
     for char in normalize("NFC", text):
         kind = category(char)
         hangul = _hangul_type(char)
@@ -67,6 +69,7 @@ def visual_width(text: str) -> float:
         elif kind in {"Cc", "Cf", "Mc", "Mn", "Me"} or (emoji_base and "🏻" <= char <= "🏿"):
             continue
         else:
+            has_visible_base |= not char.isspace()
             if join_hangul or (join_emoji and kind == "So"):
                 cluster = 1.0
             else:
@@ -74,7 +77,7 @@ def visual_width(text: str) -> float:
                 cluster = 1.0 if east_asian_width(char) in {"F", "W", "A"} else 0.5
             base = char
             join_emoji = False
-    return total + cluster
+    return total + cluster if has_visible_base else 0.0
 
 
 caption_width = visual_width
@@ -99,8 +102,8 @@ def contains_phrase(text: str, phrase: str) -> bool:
     """Match normalized text without treating part of a number as a whole dose."""
     if not phrase:
         return False
-    start = r"(?<![\d.])" if phrase[0].isdecimal() or phrase[0] == "." else ""
-    end = r"(?![\d.])" if phrase[-1].isdecimal() else ""
+    start = rf"(?<!{NUM_BOUND})" if phrase[0].isdecimal() or phrase[0] == "." else ""
+    end = rf"(?!{NUM_BOUND})" if phrase[-1].isdecimal() else ""
     return re.search(start + re.escape(phrase) + end, text) is not None
 
 
@@ -175,9 +178,9 @@ def _check_captions(data: dict, limit: float, name: str, fails: list[str]) -> No
         if not isinstance(card, dict) or not isinstance(card.get("text"), str):
             raise ValueError(f"第 {index} 张字幕须含文本")
         text = card["text"]
-        has_visible_text |= any(not char.isspace() and category(char) not in HIDDEN_CATEGORIES for char in text)
         label = f"{name} · 字幕 {index}「{text}」"
         actual_width = visual_width(text)
+        has_visible_text |= actual_width > 0
         if actual_width > limit:
             fails.append(f"{label} 超宽（{actual_width:g} > {limit:g}）")
         si, sf, ef = _frame(card, "si"), _frame(card, "sf"), _frame(card, "ef")
@@ -334,28 +337,31 @@ def check_receipt(plan_path: Path, receipt_path: Path) -> bool:
     plan = json.loads(raw_plan.decode("utf-8-sig"))
     cuts = plan.get("cuts") if isinstance(plan, dict) else None
     records = receipt.get("cuts")
-    if (not isinstance(cuts, list) or not cuts or not isinstance(records, list)
-            or len(records) != len(cuts)):
+    if (not isinstance(cuts, list) or not cuts or any(not isinstance(cut, dict) for cut in cuts)
+            or not isinstance(records, list) or len(records) != len(cuts)):
         return False
 
-    groups = {role: [] for role in EVIDENCE_KEYS}
-    for cut, record in zip(cuts, records):
-        if not isinstance(cut, dict) or not isinstance(record, dict):
-            return False
-        for role, key in EVIDENCE_KEYS.items():
-            path = record.get(f"{role}_path")
-            digest = record.get(f"{role}_sha256")
-            if path is None:
-                if role == "primary" or cut.get(key) is not None or digest is not None:
-                    return False
-                groups[role].append(None)
-            elif isinstance(path, str) and Path(path).is_absolute() and isinstance(digest, str):
-                groups[role].append(Path(path))
-            else:
-                return False
-
     try:
-        _bind_evidence(plan_path, cuts, _cut_ids(cuts), groups)
+        ids = _cut_ids(cuts)
+        groups = {role: [] for role in EVIDENCE_KEYS}
+        for index, (cut, record, cut_id) in enumerate(zip(cuts, records, ids)):
+            if (not isinstance(record, dict) or type(record.get("cut_index")) is not int
+                    or record["cut_index"] != index or "cut_id" not in record
+                    or type(record["cut_id"]) is not type(cut_id) or record["cut_id"] != cut_id):
+                return False
+            for role, key in EVIDENCE_KEYS.items():
+                path = record.get(f"{role}_path")
+                digest = record.get(f"{role}_sha256")
+                if path is None:
+                    if role == "primary" or cut.get(key) is not None or digest is not None:
+                        return False
+                    groups[role].append(None)
+                elif isinstance(path, str) and Path(path).is_absolute() and isinstance(digest, str):
+                    groups[role].append(Path(path))
+                else:
+                    return False
+
+        _bind_evidence(plan_path, cuts, ids, groups)
         for role, paths in groups.items():
             for path, record in zip(paths, records):
                 if path is not None and hashlib.sha256(path.read_bytes()).hexdigest() != record[f"{role}_sha256"]:
@@ -383,7 +389,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "check-receipt":
             if check_receipt(args.plan, args.receipt):
                 return 0
-            print("回执须为通过的 schema_version=2 回执，且逐期证据绑定、计划及证据 SHA-256 须与当前文件一致",
+            print("回执须为通过的 schema_version=2 回执，且期号、逐期证据绑定、计划及证据 SHA-256 须与当前文件一致",
                   file=sys.stderr)
             return 1
         receipt = verify_plan(args.plan, args.asr_primary or None, args.asr_secondary, args.captions_json)

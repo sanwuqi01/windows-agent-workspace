@@ -22,8 +22,12 @@ POLLUTION_TERMS = (
 POLLUTION_CONTEXTS = (
     re.compile(r"转发(?:一下|给)?(?:这[个条部段]|本)?视频"),
     re.compile(r"字幕.*(?:字幕组|校对|翻译|提供|制作)"),
-    re.compile(r"(?:请|欢迎|记得)订阅(?:本?频道|我们|关注|视频)"),
+    re.compile(r"(?:请|欢迎|记得)?订阅(?:我的|我们的|本|这个)?频道|(?:请|欢迎|记得)订阅(?:我们|关注|视频)"),
 )
+MEDICAL_RECIPIENT = re.compile(r".{0,12}给(?:医生|大夫|主任|护士|主治|门诊|医院)")
+CONSULTATION_CONTEXT = re.compile(r"(?:就诊|复诊|问诊).{0,12}$")
+CONSULTATION_RECIPIENT = re.compile(r".{0,16}给(?:医生|大夫|主任|护士)")
+POLLUTION_CLAUSE_BREAK = re.compile(r"[。！？!?；;]|[.．](?!\d)")
 EDGE_SECONDS = 60
 DEFAULT_MAX_RUN_GAP_S = 5.0
 TIMESTAMP = r"([0-9]{2,6}):([0-5][0-9]):([0-5][0-9])[,.]([0-9]{3})"
@@ -36,6 +40,10 @@ SRT_BODY_TIMING = re.compile(r"[0-9]+\s*:\s*[0-9]{2}\s*:\s*[0-9]{2}[,.][0-9]{3}\
 SRT_STYLE = re.compile(r"</?[a-zA-Z][\w-]*(?=[\s/>])(?:[^<>\"'\n]|\"[^\"\n]*\"|'[^'\n]*')*>"
                        r"|\{\\[^{}\n]*\}")
 HIDDEN_CATEGORIES = frozenset({"Cc", "Cf"})
+VARIATION_SELECTORS = re.compile(r"[\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+NUMERIC_MARK = re.compile(r"\.(?=\d)|[+-](?=\.?\d)|(?<=\d)[~/:](?=\.?\d)")
+NUMERIC_START = re.compile(r"[+-]?\.?\d")
+SPACED_NUMERIC_CONNECTOR = re.compile(r"(?<=\d)(?:\s*([+-])\s+|\s*([~/:])\s*)(?=\.?\d)")
 
 
 @dataclass(frozen=True)
@@ -46,24 +54,28 @@ class Segment:
 
 
 def norm(text: str) -> str:
-    """Normalize transcript text while preserving decimals and numeric separators."""
-    text = "".join(char for char in text if category(char) not in HIDDEN_CATEGORIES)
-    text = normalize("NFC", normalize("NFKC", SRT_STYLE.sub("", text)))
-    text = "".join(text.split())
+    """Normalize transcript text while preserving numeric marks and boundaries."""
+    text = VARIATION_SELECTORS.sub("", SRT_STYLE.sub("", text))
+    # Whitespace controls still separate numbers, even though the controls themselves are removed.
+    text = "".join(" " if char.isspace() else char for char in text
+                   if char.isspace() or category(char) not in HIDDEN_CATEGORIES)
+    text = normalize("NFC", normalize("NFKC", text)).lower()
+    text = "".join("~" if char in "〜〰⁓∼" else "-" if char == "−" or category(char) == "Pd" else char
+                   for char in text)
+    # Retain explicit spaced ranges and ratios without treating a spaced sign as part of the previous number.
+    text = SPACED_NUMERIC_CONNECTOR.sub(lambda match: match[1] or match[2], text)
     result = []
+    discarded_separator = False
     for index, char in enumerate(text):
-        kind = category(char)
-        if char in "〜〰⁓∼":
-            char = "~"
-        elif kind == "Pd" or char == "−":
-            char = "-"
-        if char in ".-~/:":
-            followed_by_digit = index + 1 < len(text) and text[index + 1].isdecimal()
-            if followed_by_digit and (char == "." or index > 0 and text[index - 1].isdecimal()):
-                result.append(char)
-        elif not kind.startswith("P"):
-            result.append(char)
-    return "".join(result).casefold()
+        is_separator = char.isspace() or char in ".-+~/:" or category(char).startswith("P")
+        if is_separator and not NUMERIC_MARK.match(text, index):
+            discarded_separator = True
+            continue
+        if discarded_separator and result and result[-1].isdecimal() and NUMERIC_START.match(text, index):
+            result.append(" ")
+        result.append(char)
+        discarded_separator = False
+    return "".join(result)
 
 
 def _srt_seconds(fields: tuple[str, ...]) -> float:
@@ -174,6 +186,29 @@ def _run_findings(segments: list[Segment], keys: list[str], minimum: int, max_ru
     return findings
 
 
+def _pollution_terms(text: str) -> list[str]:
+    clauses = POLLUTION_CLAUSE_BREAK.split(SRT_STYLE.sub("", text))
+    searchable_clauses = []
+    for clause in clauses:
+        # Match a recipient within the same forwarding action and clause.
+        parts = norm(clause).split("转发")
+        pieces = [parts[0]]
+        for before, after in zip(parts, parts[1:]):
+            medical = MEDICAL_RECIPIENT.match(after) or (
+                CONSULTATION_CONTEXT.search(before) and CONSULTATION_RECIPIENT.match(after)
+            )
+            pieces.extend((" " if medical else "转发", after))
+        searchable_clauses.append("".join(pieces))
+
+    searchable = "\n".join(searchable_clauses)
+    terms = [term for term in POLLUTION_TERMS if term in searchable]
+    for pattern in POLLUTION_CONTEXTS:
+        match = pattern.search(searchable)
+        if match and match[0] not in terms:
+            terms.append(match[0])
+    return terms
+
+
 def audit_segments(
     segments: list[Segment], glossary: dict[str, str] | None = None, *, duration: float | None = None,
     max_run_gap_s: float = DEFAULT_MAX_RUN_GAP_S,
@@ -207,11 +242,7 @@ def audit_segments(
 
     for index, (segment, short_text) in enumerate(zip(segments, normalized)):
         if segment.start <= EDGE_SECONDS or segment.start >= duration - EDGE_SECONDS:
-            terms = [term for term in POLLUTION_TERMS if term in short_text]
-            for pattern in POLLUTION_CONTEXTS:
-                match = pattern.search(short_text)
-                if match and match[0] not in terms:
-                    terms.append(match[0])
+            terms = _pollution_terms(segment.text)
             if terms:
                 hallucinations["B"].append({**context(index), "terms": terms})
         if len(short_text) == 1 and short_text.isalnum():

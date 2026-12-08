@@ -66,11 +66,37 @@ class VerifyCutTests(unittest.TestCase):
                         self.assertIs(receipt["pass"], exit_code == 0)
                         self.assertEqual((receipt["notes"], receipt["disagreements"]), ([], []))
 
+    def test_cli_numeric_boundaries_with_independent_txt_and_srt_evidence(self):
+        cases = (
+            ("2片", "每次1/2片", (1, 0)),
+            ("骨密度T值2.5", "骨密度T值−2.5", (1, 0)),
+            ("1.5毫克", "1–.5毫克", (1, 0)),
+            ("1.5毫克", "请看图3。1.5毫克是单次用量。", (0, 1)),
+            ("31.5毫克", "请看图3。1.5毫克是单次用量。", (1, 0)),
+            ("1", "每次1/2片", (1, 0)),
+            ("2.5", "−2.5", (1, 0)), ("2.5", "+2.5", (1, 0)),
+            (".5毫克", "1~.5毫克", (1, 0)), ("2片", "比例1:2片", (1, 0)),
+        )
+        for phrase, heard, exit_codes in cases:
+            for suffix in ("txt", "srt"):
+                content = heard if suffix == "txt" else f"00:00:00,000 --> 00:00:01,000\n{heard}"
+                primary = self.write(f"primary.{suffix}", content)
+                secondary = self.write(f"secondary.{suffix}", content)
+                for rule, exit_code in zip(("must_present", "must_absent"), exit_codes):
+                    with self.subTest(phrase=phrase, heard=heard, suffix=suffix, rule=rule):
+                        plan = self.write_json("numeric.json", {"cuts": [{rule: [phrase]}]})
+                        result = self.run_cli("verify", plan, primary, "--asr-secondary", secondary)
+                        self.assertEqual(result.returncode, exit_code, result.stderr)
+                        receipt = json.loads(result.stdout)
+                        self.assertIs(receipt["pass"], exit_code == 0)
+                        self.assertEqual((receipt["notes"], receipt["disagreements"]), ([], []))
+
     def test_matches_unicode_equivalents_and_srt_styles_for_both_phrase_rules(self):
         examples = (
             ("检查ＣＴ", "检查CT", ".txt"), ("按\u200b时\ufeff复查", "按时复查", ".txt"),
             ("按时～复查", "按时复查", ".txt"), ("间隔１～２天", "间隔1~2天", ".txt"),
             ("每次．５毫克", ".5毫克", ".txt"), ("每天１．５毫克", "1.5毫克", ".txt"),
+            ("骨密度Ｔ值−２．５", "骨密度T值-2.5", ".txt"), ("＋．５毫克", "+.5毫克", ".txt"),
             ("１／２片", "1/2片", ".txt"), ("比例１：２", "1:2", ".txt"),
             *((f"间隔１{separator}２天", "1-2天", ".srt") for separator in "–—−‑－"),
             ("间隔１〜２天", "1~2天", ".srt"),
@@ -201,7 +227,7 @@ class VerifyCutTests(unittest.TestCase):
         self.assertIn("粗剪 1", configured["fails"][0])
 
     def test_srt_cannot_make_a_phrase_from_cues_separated_by_a_long_gap(self):
-        for invisible in (None, "<i></i>", r"{\an8}", "。", " \t", "\u200b\x00\x85"):
+        for invisible in (None, "<i></i>", r"{\an8}", "。", " \t", "\u200b\x00\x85", "\ufe0f", "\U000e0100"):
             middle = "" if invisible is None else f"00:00:01,000 --> 00:00:30,000\n{invisible}\n\n"
             content = f"00:00:00,000 --> 00:00:01,000\n按时\n\n{middle}00:00:30,000 --> 00:00:31,000\n复查"
             primary = self.write("long_gap.srt", content)
@@ -275,8 +301,12 @@ class VerifyCutTests(unittest.TestCase):
 
     def test_empty_primary_and_secondary_evidence_block_even_with_only_must_absent(self):
         plan = self.write_json("only_forbidden.json", {"cuts": [{"must_absent": ["删掉"]}]})
-        for filename, text in (("blank.txt", " \t\n"), ("null.txt", "\x00"), ("blank.srt", "\ufeff\n"),
-                               ("styles.srt", "00:00:00,000 --> 00:00:01,000\n<i>。\u200b</i>")):
+        for filename, text in (
+            ("blank.txt", " \t\n"), ("null.txt", "\x00"), ("blank.srt", "\ufeff\n"),
+            ("styles.srt", "00:00:00,000 --> 00:00:01,000\n<i>。\u200b</i>"),
+            ("selector.txt", "\ufe0f"), ("selector.srt", "00:00:00,000 --> 00:00:01,000\n\ufe0f"),
+            ("supplementary.txt", "\U000e0100"),
+        ):
             blank = self.write(filename, text)
             for primary, secondary, role in ((blank, None, "主识别"), (self.primary, blank, "副识别")):
                 with self.subTest(filename=filename, role=role):
@@ -297,8 +327,9 @@ class VerifyCutTests(unittest.TestCase):
 
     def test_caption_evidence_requires_at_least_one_visible_card(self):
         plan = self.write_json("only_forbidden.json", {"cuts": [{"must_absent": ["删掉"]}]})
-        for text in ("", " \u200b", "\x00\t\x7f\ufeff"):
+        for text in ("", " \u200b", "\x00\t\x7f\ufeff", "\ufe0f", "\U000e0100", " \t\ufe0f\u200b "):
             with self.subTest(text=text):
+                self.assertEqual(visual_width(text), 0)
                 invisible = {"text": text, "si": 0, "sf": 0, "ef": 1}
                 captions = self.captions(invisible)
                 result = self.run_cli("verify", plan, self.primary, "--captions-json", captions)
@@ -541,6 +572,34 @@ class VerifyCutTests(unittest.TestCase):
                 path = self.write_json("receipt.json", variant)
                 result = self.run_cli("check-receipt", self.plan, path)
                 self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_check_receipt_requires_exact_typed_cut_metadata(self):
+        plan = self.write_json("multiple.json", {"cuts": [
+            {"id": 1, "asr_primary": self.primary.name},
+            {"cut_id": "ep-02", "asr_primary": self.secondary.name},
+            {"asr_primary": self.write("third.txt", "复查").name},
+        ]})
+        receipt = verify_plan(plan)
+        rows = receipt["cuts"]
+        self.assertEqual([(row["cut_index"], row["cut_id"]) for row in rows], [(0, 1), (1, "ep-02"), (2, None)])
+        path = self.write_json("receipt.json", receipt)
+        self.assertEqual(self.run_cli("check-receipt", plan, path).returncode, 0)
+        for index, row in enumerate(rows):
+            variants = (
+                {key: value for key, value in row.items() if key != "cut_index"},
+                {key: value for key, value in row.items() if key != "cut_id"},
+                {**row, "cut_index": (index + 1) % len(rows)},
+                {**row, "cut_index": float(index)},
+                {**row, "cut_id": rows[(index + 1) % len(rows)]["cut_id"]},
+            )
+            if index == 0:
+                variants += ({**row, "cut_index": False}, {**row, "cut_id": True}, {**row, "cut_id": 1.0})
+            for variant in variants:
+                with self.subTest(index=index, variant=variant):
+                    tampered = [*rows[:index], variant, *rows[index + 1:]]
+                    path = self.write_json("receipt.json", {**receipt, "cuts": tampered})
+                    result = self.run_cli("check-receipt", plan, path)
+                    self.assertEqual(result.returncode, 1, result.stderr)
 
     def test_check_receipt_rehashes_all_six_evidence_files_and_rejects_missing_files(self):
         cuts = []

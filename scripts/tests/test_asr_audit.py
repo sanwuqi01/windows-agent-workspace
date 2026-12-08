@@ -22,6 +22,8 @@ class AuditTests(unittest.TestCase):
             ("１～２", "1~2"), ("１／２", "1/2"), ("１：２", "1:2"),
             ("1.5-2.0", "1.5-2.0"), ("1 － 2", "1-2"), ("～按时／复查！", "按时复查"),
             (".5毫克", ".5毫克"), ("每次．5毫克", "每次.5毫克"), ("−复查〜", "复查"),
+            ("骨密度T值−2.5", "骨密度t值-2.5"), ("骨密度T值＋2.5", "骨密度t值+2.5"),
+            ("1–.5毫克", "1-.5毫克"), ("1〜.5", "1~.5"), ("1／.5", "1/.5"), ("1：.5", "1:.5"),
         ):
             with self.subTest(source=source):
                 self.assertEqual(norm(source), expected)
@@ -35,6 +37,20 @@ class AuditTests(unittest.TestCase):
     def test_norm_strips_control_and_format_characters(self):
         self.assertEqual(norm("\x00\x7f\x85\u200b\ufeff"), "")
         self.assertEqual(norm("按\x00时\u200b复查"), "按时复查")
+
+    def test_norm_preserves_a_single_separator_between_numbers(self):
+        for source, expected in (
+            ("请看图3。1.5 毫克是单次用量。", "请看图3 1.5毫克是单次用量"),
+            ("3，  、\t.5", "3 .5"), ("3。−.5", "3 -.5"), ("3。＋1", "3 +1"),
+            ("3. 1.5", "3 1.5"), ("3\r\n1.5", "3 1.5"), ("3 -2", "3 -2"),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(norm(source), expected)
+
+    def test_norm_strips_both_variation_selector_ranges(self):
+        selectors = "".join(map(chr, (*range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0))))
+        self.assertEqual(norm(selectors), "")
+        self.assertEqual(norm(f'<font title="x">复{selectors}</font>查'), "复查")
 
     def test_a_detects_mixed_fillers_and_flushes_at_eof(self):
         segments = sequential(["医学内容", " 嗯 ", "对\n对", "呃", "呢", "呀啦"])
@@ -91,7 +107,11 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(matches[-1]["terms"], ["本视频由", "感谢观看"])
 
     def test_b_allows_medical_instructions_at_the_edges(self):
-        for text in ("就诊前请将检查报告转发给医生", "请订阅复诊提醒", "订阅复诊提醒"):
+        for text in (
+            "就诊前请将检查报告转发给医生", "就诊前请转发这个视频给医生，方便评估步态",
+            "请转发这个视频给门诊", "复诊时请转发这个视频供本次步态的评估和记录给护士",
+            "请订阅复诊提醒", "订阅复诊提醒",
+        ):
             with self.subTest(text=text):
                 segments = [Segment(5, 6, text), Segment(185, 186, text)]
                 report = audit_segments(segments, duration=200)
@@ -108,12 +128,25 @@ class AuditTests(unittest.TestCase):
             self.assertIn(term, row["terms"])
 
     def test_b_context_flags_promotional_and_subtitle_credits_at_both_edges(self):
-        for text in ("转发一下这个视频", "转发这段视频", "字幕由某某字幕组校对", "字幕由志愿者提供",
-                     "记得订阅我们", "请点赞转发支持本频道", "欢迎订阅本频道", "中文字幕由志愿者提供"):
+        for text in (
+            "转发一下这个视频", "转发这个视频", "转发这段视频", "转发支持", "字幕由某某字幕组校对",
+            "字幕由志愿者提供", "记得订阅我们", "请点赞转发支持本频道", "欢迎订阅本频道",
+            "请订阅我的频道", "订阅我们的频道", "记得订阅这个频道", "中文字幕由志愿者提供",
+        ):
             with self.subTest(text=text):
                 segments = [Segment(start, start + 1, text) for start in (5, 100, 185)]
                 matches = audit_segments(segments, duration=200)["hallucinations"]["B"]
                 self.assertEqual([row["index"] for row in matches], [0, 2])
+
+    def test_b_medical_forwarding_does_not_exempt_other_promotions(self):
+        for text, term in (
+            ("转发这个视频。给医生打电话复诊", "转发这个视频"),
+            ("转发这个视频，检查报告转发给医生", "转发这个视频"),
+            ("转发这个视频给医生，请订阅我的频道", "请订阅我的频道"),
+        ):
+            with self.subTest(text=text):
+                finding, = audit_segments(sequential([text]))["hallucinations"]["B"]
+                self.assertIn(term, finding["terms"])
 
     def test_c_normalizes_and_flushes_at_eof(self):
         repeated = ["「检查 A！」", "检查 a。"] * 5
