@@ -20,10 +20,12 @@ POLLUTION_TERMS = (
     "中文字幕", "本视频由", "感谢观看", "谢谢观看", "记得点赞", "字幕组",
 )
 POLLUTION_CONTEXTS = (
-    re.compile(r"转发(?:一下|给)?(?:这[个条部段]|本)?视频"),
     re.compile(r"字幕.*(?:字幕组|校对|翻译|提供|制作)"),
     re.compile(r"(?:请|欢迎|记得)?订阅(?:我的|我们的|本|这个)?频道|(?:请|欢迎|记得)订阅(?:我们|关注|视频)"),
 )
+FORWARDING_CONTEXT = re.compile(r"转发(?:一下|给)?(?:这[个条部段]|本)?视频")
+FORWARDING_CLAUSE_BREAK = re.compile(r"[，。！？；,.!?;．]")
+PROMOTIONAL_WORDS = re.compile(r"点赞|关注|订阅|打赏|三连|本频道")
 MEDICAL_RECIPIENT = re.compile(r".{0,12}给(?:医生|大夫|主任|护士|主治|门诊|医院)")
 CONSULTATION_CONTEXT = re.compile(r"(?:就诊|复诊|问诊).{0,12}$")
 CONSULTATION_RECIPIENT = re.compile(r".{0,16}给(?:医生|大夫|主任|护士)")
@@ -43,7 +45,8 @@ HIDDEN_CATEGORIES = frozenset({"Cc", "Cf"})
 VARIATION_SELECTORS = re.compile(r"[\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 NUMERIC_MARK = re.compile(r"\.(?=\d)|[+-](?=\.?\d)|(?<=\d)[~/:](?=\.?\d)")
 NUMERIC_START = re.compile(r"[+-]?\.?\d")
-SPACED_NUMERIC_CONNECTOR = re.compile(r"(?<=\d)(?:\s*([+-])\s+|\s*([~/:])\s*)(?=\.?\d)")
+SPACED_NUMERIC_CONNECTOR = re.compile(r"(?<=\d)\s*([-~/:])\s*(?=\.?\d)")
+SPACED_NUMERIC_SIGN = re.compile(r"(?<!\d)([+-])\s*(?=\.?\d)")
 
 
 @dataclass(frozen=True)
@@ -59,11 +62,11 @@ def norm(text: str) -> str:
     # Whitespace controls still separate numbers, even though the controls themselves are removed.
     text = "".join(" " if char.isspace() else char for char in text
                    if char.isspace() or category(char) not in HIDDEN_CATEGORIES)
-    text = normalize("NFC", normalize("NFKC", text)).lower()
+    text = normalize("NFC", normalize("NFKC", text)).casefold()
     text = "".join("~" if char in "〜〰⁓∼" else "-" if char == "−" or category(char) == "Pd" else char
                    for char in text)
-    # Retain explicit spaced ranges and ratios without treating a spaced sign as part of the previous number.
-    text = SPACED_NUMERIC_CONNECTOR.sub(lambda match: match[1] or match[2], text)
+    text = SPACED_NUMERIC_CONNECTOR.sub(r"\1", text)
+    text = SPACED_NUMERIC_SIGN.sub(r"\1", text)
     result = []
     discarded_separator = False
     for index, char in enumerate(text):
@@ -186,22 +189,34 @@ def _run_findings(segments: list[Segment], keys: list[str], minimum: int, max_ru
     return findings
 
 
-def _pollution_terms(text: str) -> list[str]:
-    clauses = POLLUTION_CLAUSE_BREAK.split(SRT_STYLE.sub("", text))
-    searchable_clauses = []
-    for clause in clauses:
-        # Match a recipient within the same forwarding action and clause.
-        parts = norm(clause).split("转发")
-        pieces = [parts[0]]
-        for before, after in zip(parts, parts[1:]):
-            medical = MEDICAL_RECIPIENT.match(after) or (
+def _mask_medical_forwarding(clause: str) -> str:
+    if PROMOTIONAL_WORDS.search(clause):
+        return clause
+    # Stop the recipient search at the next forwarding action in the clause.
+    parts = clause.split("转发")
+    pieces = [parts[0]]
+    for before, after in zip(parts, parts[1:]):
+        medical = FORWARDING_CONTEXT.match("转发" + after) and (
+            MEDICAL_RECIPIENT.match(after) or (
                 CONSULTATION_CONTEXT.search(before) and CONSULTATION_RECIPIENT.match(after)
             )
-            pieces.extend((" " if medical else "转发", after))
-        searchable_clauses.append("".join(pieces))
+        )
+        pieces.extend((" " if medical else "转发", after))
+    return "".join(pieces)
 
-    searchable = "\n".join(searchable_clauses)
+
+def _pollution_terms(text: str) -> list[str]:
+    clauses = POLLUTION_CLAUSE_BREAK.split(SRT_STYLE.sub("", text))
+    searchable = "\n".join(norm(clause) for clause in clauses)
     terms = [term for term in POLLUTION_TERMS if term in searchable]
+    # Commas can interrupt a forwarding phrase but always end the recipient search.
+    forwarding_text = "\n".join(
+        "".join(_mask_medical_forwarding(norm(part)) for part in FORWARDING_CLAUSE_BREAK.split(clause))
+        for clause in clauses
+    )
+    forwarding = FORWARDING_CONTEXT.search(forwarding_text)
+    if forwarding is not None:
+        terms.append(forwarding[0])
     for pattern in POLLUTION_CONTEXTS:
         match = pattern.search(searchable)
         if match and match[0] not in terms:

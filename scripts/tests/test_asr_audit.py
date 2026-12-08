@@ -21,8 +21,11 @@ class AuditTests(unittest.TestCase):
             ("每天１．５毫克", "每天1.5毫克"), ("间隔１－２天", "间隔1-2天"),
             ("１～２", "1~2"), ("１／２", "1/2"), ("１：２", "1:2"),
             ("1.5-2.0", "1.5-2.0"), ("1 － 2", "1-2"), ("～按时／复查！", "按时复查"),
+            ("1 －2天", "1-2天"), ("1- 2天", "1-2天"), ("1 - 2天", "1-2天"),
+            ("1 ~ 2", "1~2"), ("1 / 2", "1/2"), ("1 : 2", "1:2"),
             (".5毫克", ".5毫克"), ("每次．5毫克", "每次.5毫克"), ("−复查〜", "复查"),
             ("骨密度T值−2.5", "骨密度t值-2.5"), ("骨密度T值＋2.5", "骨密度t值+2.5"),
+            ("骨密度T值− 2.5", "骨密度t值-2.5"), ("＋\t .5毫克", "+.5毫克"),
             ("1–.5毫克", "1-.5毫克"), ("1〜.5", "1~.5"), ("1／.5", "1/.5"), ("1：.5", "1:.5"),
         ):
             with self.subTest(source=source):
@@ -41,11 +44,16 @@ class AuditTests(unittest.TestCase):
     def test_norm_preserves_a_single_separator_between_numbers(self):
         for source, expected in (
             ("请看图3。1.5 毫克是单次用量。", "请看图3 1.5毫克是单次用量"),
+            ("请看图3 1.5毫克", "请看图3 1.5毫克"),
             ("3，  、\t.5", "3 .5"), ("3。−.5", "3 -.5"), ("3。＋1", "3 +1"),
-            ("3. 1.5", "3 1.5"), ("3\r\n1.5", "3 1.5"), ("3 -2", "3 -2"),
+            ("3. 1.5", "3 1.5"), ("3\r\n1.5", "3 1.5"), ("3。 -2", "3 -2"),
         ):
             with self.subTest(source=source):
                 self.assertEqual(norm(source), expected)
+
+    def test_norm_casefolds_unicode(self):
+        self.assertEqual(norm("Straße"), "strasse")
+        self.assertEqual(norm("STRASSE"), "strasse")
 
     def test_norm_strips_both_variation_selector_ranges(self):
         selectors = "".join(map(chr, (*range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0))))
@@ -140,8 +148,14 @@ class AuditTests(unittest.TestCase):
 
     def test_b_medical_forwarding_does_not_exempt_other_promotions(self):
         for text, term in (
-            ("转发这个视频。给医生打电话复诊", "转发这个视频"),
-            ("转发这个视频，检查报告转发给医生", "转发这个视频"),
+            *((f"请转发这个视频给家人{separator}给医生看检查报告", "转发这个视频")
+              for separator in "，。！？；,.!?;"),
+            *((f"{word}后请转发这个视频给医生", "转发这个视频")
+              for word in ("点赞", "关注", "订阅", "打赏", "三连", "本频道")),
+            ("请关注转发这个视频给医生", "关注转发"),
+            ("请转发支持这个视频给医生", "转发支持"),
+            ("请转发，这个视频给医生", "转发这个视频"),
+            ("转发这个视频再将检查报告转发给医生", "转发这个视频"),
             ("转发这个视频给医生，请订阅我的频道", "请订阅我的频道"),
         ):
             with self.subTest(text=text):
@@ -216,6 +230,34 @@ class AuditTests(unittest.TestCase):
 class AuditCliTests(unittest.TestCase):
     def run_cli(self, *args):
         return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)], capture_output=True, encoding="utf-8")
+
+    def test_cli_b_medical_forwarding_in_whisper_json_and_srt(self):
+        cases = (
+            ("就诊前请点赞转发这个视频给医生，方便评估步态", 2, "点赞转发"),
+            ("请转发这个视频给家人，给医生看检查报告", 2, "转发这个视频"),
+            ("就诊前请转发这个视频给医生，方便评估步态", 0, None),
+            ("就诊前请将检查报告转发给医生", 0, None),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            whisper, srt = root / "识别.json", root / "识别.srt"
+            for sentence, exit_code, term in cases:
+                whisper.write_text(json.dumps({"duration": 200, "segments": [
+                    {"start": 5, "end": 6, "text": sentence},
+                    {"start": 185, "end": 186, "text": sentence},
+                    {"start": 199, "end": 200, "text": "结束"},
+                ]}), encoding="utf-8")
+                srt.write_text(f"00:00:05,000 --> 00:00:06,000\n{sentence}\n\n"
+                               f"00:03:05,000 --> 00:03:06,000\n{sentence}\n\n"
+                               "00:03:19,000 --> 00:03:20,000\n结束", encoding="utf-8")
+                for transcript in (whisper, srt):
+                    with self.subTest(sentence=sentence, suffix=transcript.suffix):
+                        result = self.run_cli(transcript)
+                        self.assertEqual(result.returncode, exit_code, result.stderr)
+                        findings = json.loads(result.stdout)["hallucinations"]["B"]
+                        self.assertEqual([finding["start"] for finding in findings], [5, 185] if term else [])
+                        for finding in findings:
+                            self.assertIn(term, finding["terms"])
 
     def test_cli_rejects_a_trailing_timing_suffix_and_a_cue_swallowed_into_text(self):
         with tempfile.TemporaryDirectory() as directory:

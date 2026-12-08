@@ -28,7 +28,7 @@ DEFAULT_CAPTION_HARD_LIMIT = 13
 DEFAULT_MAX_GAP_S = 0.8
 GAP_TOLERANCE_S = 0.1
 RECEIPT_SCHEMA_VERSION = 2
-NUM_BOUND = r"[0-9./:+\-~]"
+NUM_BOUND = r"[\d./:+\-~]"
 EVIDENCE_LABELS = {"primary": "主识别", "secondary": "副识别", "captions": "字幕"}
 EVIDENCE_KEYS = {"primary": "asr_primary", "secondary": "asr_secondary", "captions": "captions_json"}
 MULTICUT_OWNERSHIP_HINT = "多期校验请在 plan.json 逐期绑定证据路径或在文件名中携带 cut id"
@@ -102,8 +102,8 @@ def contains_phrase(text: str, phrase: str) -> bool:
     """Match normalized text without treating part of a number as a whole dose."""
     if not phrase:
         return False
-    start = rf"(?<!{NUM_BOUND})" if phrase[0].isdecimal() or phrase[0] == "." else ""
-    end = rf"(?!{NUM_BOUND})" if phrase[-1].isdecimal() else ""
+    start = rf"(?<!{NUM_BOUND})" if re.match(r"[\d.]", phrase) else ""
+    end = rf"(?!{NUM_BOUND})" if re.fullmatch(r"\d", phrase[-1]) else ""
     return re.search(start + re.escape(phrase) + end, text) is not None
 
 
@@ -143,12 +143,11 @@ def _srt_chunks(segments: list[Segment], max_gap_s: float, label: str, notes: li
                 notes.append(f"{label} · SRT 空档 {covered_end:.3f}–{segment.start:.3f}s"
                              f"（{gap_us / 1_000_000:.3f}s），请人工复听")
             if gap_us > max_gap_us:
-                chunks.append(norm("".join(current)))
+                chunks.append(norm(" ".join(current)))
                 current = []
-        # Preserve separators when a number spans two visible cues.
         current.append(segment.text)
         covered_end = segment.end if covered_end is None else max(covered_end, segment.end)
-    chunks.append(norm("".join(current)))
+    chunks.append(norm(" ".join(current)))
     return [chunk for chunk in chunks if chunk]
 
 
