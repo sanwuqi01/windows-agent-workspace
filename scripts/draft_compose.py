@@ -202,6 +202,137 @@ def verify_draft(path: str | Path, base_dir: str | Path | None = None) -> dict:
             "sha256": hashlib.sha256(raw).hexdigest()}
 
 
+def _default_clip() -> dict:
+    return {
+        "alpha": 1.0,
+        "flip": {"horizontal": False, "vertical": False},
+        "rotation": 0.0,
+        "scale": {"x": 1.0, "y": 1.0},
+        "transform": {"x": 0.0, "y": 0.0},
+    }
+
+
+def _new_speed_material(speed_value: float = 1.0) -> dict:
+    return {
+        "id": uuid.uuid4().hex.upper(),
+        "mode": 0,
+        "speed": float(speed_value),
+        "type": "speed",
+        "curve_speed": None,
+    }
+
+
+def repair_editable(draft_path: str | Path, out_path: str | Path | None = None,
+                    default_width: int = 1080, default_height: int = 1920) -> dict:
+    """Backfill missing clip, per-segment speed bindings, track flags, and video dims so Jianying UI unlocks scale/speed."""
+    src = Path(draft_path).resolve()
+    dst = Path(out_path).resolve() if out_path else src
+    draft = assert_unencrypted_draft(src)
+    tracks = draft.setdefault("tracks", [])
+    materials = draft.setdefault("materials", {})
+    speeds = materials.setdefault("speeds", [])
+    videos = materials.setdefault("videos", [])
+    speed_by_id = {s.get("id"): s for s in speeds if isinstance(s, dict) and s.get("id")}
+    video_by_id = {v.get("id"): v for v in videos if isinstance(v, dict) and v.get("id")}
+
+    used_speed_ids: set[str] = set()
+    stats = {"fixed_tracks": 0, "fixed_clips": 0, "fixed_speeds": 0, "deduped_speeds": 0, "fixed_video_dims": 0}
+
+    for track in tracks:
+        if not isinstance(track, dict) or track.get("type") != "video":
+            continue
+        track_changed = False
+        if "attribute" not in track:
+            track["attribute"] = 0
+            track_changed = True
+        if "flag" not in track:
+            track["flag"] = 0
+            track_changed = True
+        if track_changed:
+            stats["fixed_tracks"] += 1
+
+        for seg in track.get("segments", []):
+            if not isinstance(seg, dict):
+                continue
+            # 1) Ensure clip object is complete so Jianying scale/position handles unlock
+            clip = seg.get("clip")
+            default_c = _default_clip()
+            if not isinstance(clip, dict):
+                seg["clip"] = default_c
+                stats["fixed_clips"] += 1
+            else:
+                clip_changed = False
+                for key, val in default_c.items():
+                    if key not in clip or (isinstance(val, dict) and not isinstance(clip.get(key), dict)):
+                        clip[key] = val
+                        clip_changed = True
+                    elif isinstance(val, dict):
+                        for sub_k, sub_v in val.items():
+                            if sub_k not in clip[key]:
+                                clip[key][sub_k] = sub_v
+                                clip_changed = True
+                if clip_changed:
+                    stats["fixed_clips"] += 1
+
+            if "enable_adjust" not in seg:
+                seg["enable_adjust"] = True
+
+            # 2) Ensure every video segment has its own unique materials.speeds binding
+            refs = seg.get("extra_material_refs")
+            if not isinstance(refs, list):
+                refs = []
+                seg["extra_material_refs"] = refs
+            bound_speed_ids = [r for r in refs if r in speed_by_id]
+            seg_speed_val = seg.get("speed")
+            speed_float = float(seg_speed_val) if isinstance(seg_speed_val, (int, float)) and not isinstance(seg_speed_val, bool) and seg_speed_val > 0 else 1.0
+            if not bound_speed_ids:
+                sp = _new_speed_material(speed_float)
+                speeds.append(sp)
+                speed_by_id[sp["id"]] = sp
+                refs.append(sp["id"])
+                used_speed_ids.add(sp["id"])
+                stats["fixed_speeds"] += 1
+            else:
+                primary_sp = bound_speed_ids[0]
+                if primary_sp in used_speed_ids:
+                    # Clone dedicated speed object so editing one segment never locks/mutates another
+                    orig = speed_by_id[primary_sp]
+                    sp = _new_speed_material(orig.get("speed", speed_float))
+                    speeds.append(sp)
+                    speed_by_id[sp["id"]] = sp
+                    idx = refs.index(primary_sp)
+                    refs[idx] = sp["id"]
+                    used_speed_ids.add(sp["id"])
+                    stats["deduped_speeds"] += 1
+                else:
+                    used_speed_ids.add(primary_sp)
+
+            # 3) Ensure video material has positive width/height
+            mat = video_by_id.get(seg.get("material_id"))
+            if isinstance(mat, dict):
+                w, h = mat.get("width"), mat.get("height")
+                if not (isinstance(w, int) and w > 0) or not (isinstance(h, int) and h > 0):
+                    mat["width"] = default_width
+                    mat["height"] = default_height
+                    stats["fixed_video_dims"] += 1
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=dst.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+        try:
+            json.dump(draft, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.close()
+            tmp.replace(dst)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    verified = verify_draft(dst, base_dir=src.parent if dst != src else None)
+    if not verified["ok"]:
+        raise ValueError("修复后草稿校验失败：" + "; ".join(verified["problems"]))
+    return {"ok": True, "path": str(dst), **stats, "sha256": verified["sha256"]}
+
+
 def overlay(draft_path: str | Path, clips_path: str | Path, out: str | Path,
             track_name: str = "空镜", skip_process_check: bool = False, *, render_index: int | None = None) -> dict:
     if render_index is not None and type(render_index) is not int:
@@ -247,21 +378,29 @@ def overlay(draft_path: str | Path, clips_path: str | Path, out: str | Path,
                     if not resolved.is_relative_to(source_dir):
                         material[field] = str(resolved)
     tracks = draft["tracks"]
-    materials = draft.setdefault("materials", {}).setdefault("videos", [])
+    materials_root = draft.setdefault("materials", {})
+    materials = materials_root.setdefault("videos", [])
+    speeds = materials_root.setdefault("speeds", [])
     segments = []
     layer = render_index
     if layer is None:
         layer = max((segment.get("render_index", 0) for track in tracks if track.get("type") == "video"
                      for segment in track["segments"]), default=0) + 1
     for media, start, duration, label in entries:
-        mid, sid = uuid.uuid4().hex, uuid.uuid4().hex
+        mid, sid = uuid.uuid4().hex.upper(), uuid.uuid4().hex.upper()
+        sp = _new_speed_material(1.0)
+        speeds.append(sp)
         materials.append({"id": mid, "path": str(media), "type": "video", "material_name": label,
-                          "duration": duration})
+                          "duration": duration, "width": 1080, "height": 1920, "has_audio": False})
         segments.append({"id": sid, "material_id": mid, "target_timerange": {"start": start, "duration": duration},
                          "source_timerange": {"start": 0, "duration": duration},
+                         "clip": _default_clip(),
+                         "enable_adjust": True,
+                         "extra_material_refs": [sp["id"]],
                          "render_index": layer,
                          "visible": True, "speed": 1.0, "volume": 0.0, "name": label})
-    tracks.append({"id": uuid.uuid4().hex, "type": "video", "name": track_name,
+    tracks.append({"id": uuid.uuid4().hex.upper(), "type": "video", "name": track_name,
+                   "attribute": 0, "flag": 0,
                    "draft_compose_source": "overlay", "segments": segments})
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".draft-compose-", dir=out.parent) as staging:
@@ -375,6 +514,9 @@ def main(argv: list[str] | None = None) -> int:
     ov.add_argument("--track-name", default="空镜", help="空镜轨名称（默认：空镜）。自定义名称同样写入空镜来源标记。")
     ov.add_argument("--render-index", type=int, help="指定视频层序。生产 AI 空镜用 10000，省略时取现有视频层最高值加一。")
     ov.add_argument("--skip-process-check", action="store_true")
+    rep = sub.add_parser("repair-editable", description="为视频轨片段补齐 clip、独立 speed 绑定与画布尺寸，解除剪映变速/缩放锁死。")
+    rep.add_argument("draft")
+    rep.add_argument("--out", help="可选输出路径，省略则原地原子更新")
     led = sub.add_parser("ledger")
     for flag in ("batch-dir", "subject", "episode", "dst"):
         led.add_argument("--" + flag, required=True)
@@ -390,6 +532,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "overlay":
             result = overlay(args.draft, args.clips, args.out, args.track_name, args.skip_process_check,
                              render_index=args.render_index)
+        elif args.command == "repair-editable":
+            result = repair_editable(args.draft, args.out)
         else:
             result = update_ledger(args.batch_dir, args.subject, args.episode, args.dst,
                                    [item for group in args.set for item in group], args.add_shot, args.reviewer)

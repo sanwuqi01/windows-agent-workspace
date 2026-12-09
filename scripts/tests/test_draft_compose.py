@@ -11,7 +11,7 @@ from PIL import Image
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from draft_compose import assert_unencrypted_draft, main, overlay, update_ledger, verify_draft
+from draft_compose import assert_unencrypted_draft, main, overlay, repair_editable, update_ledger, verify_draft
 
 
 class DraftComposeTests(unittest.TestCase):
@@ -296,6 +296,52 @@ class DraftComposeTests(unittest.TestCase):
             "console.log(JSON.stringify(buildData().batches[0].episodes[0]))",
             ], env={**os.environ, "WORKBENCH_ROOT": str(self.root)}, cwd=repo, encoding="utf-8", capture_output=True, check=True)
         self.assertFalse(json.loads(node.stdout)["reviewed"])
+
+    def test_overlay_emits_editable_clip_and_dedicated_speed_bindings(self):
+        manifest = self.root / "clips_editable.json"
+        manifest.write_text(json.dumps([
+            {"path": "source/voice.mp4", "start_sec": 0.0, "duration_sec": 0.8, "label": "shot1"},
+            {"path": "source/voice.mp4", "start_sec": 1.0, "duration_sec": 0.8, "label": "shot2"},
+        ]), encoding="utf-8")
+        out = self.root / "editable_out"
+        overlay(self.draft_path, manifest, out, "AI空镜", skip_process_check=True, render_index=10000)
+        draft = assert_unencrypted_draft(out / "draft_content.json")
+        track = draft["tracks"][-1]
+        self.assertEqual(track["attribute"], 0)
+        self.assertEqual(track["flag"], 0)
+        speed_ids = {s["id"] for s in draft["materials"]["speeds"]}
+        seen = set()
+        for seg in track["segments"]:
+            self.assertEqual(seg["clip"]["scale"], {"x": 1.0, "y": 1.0})
+            self.assertEqual(seg["clip"]["transform"], {"x": 0.0, "y": 0.0})
+            self.assertTrue(seg["enable_adjust"])
+            self.assertEqual(len(seg["extra_material_refs"]), 1)
+            sp_id = seg["extra_material_refs"][0]
+            self.assertIn(sp_id, speed_ids)
+            self.assertNotIn(sp_id, seen)
+            seen.add(sp_id)
+
+    def test_repair_editable_backfills_missing_clip_and_dedupes_shared_speeds(self):
+        shared_speed = {"id": "SHARED_SP", "mode": 0, "speed": 1.0, "type": "speed", "curve_speed": None}
+        self.draft["materials"]["speeds"] = [shared_speed]
+        self.draft["tracks"][0]["segments"][0]["extra_material_refs"] = ["SHARED_SP"]
+        self.draft["tracks"][0]["segments"][1]["extra_material_refs"] = ["SHARED_SP"]
+        self.write_draft()
+        res1 = repair_editable(self.draft_path)
+        self.assertTrue(res1["ok"])
+        self.assertEqual(res1["fixed_tracks"], 1)
+        self.assertEqual(res1["fixed_clips"], 2)
+        self.assertEqual(res1["deduped_speeds"], 1)
+        self.assertEqual(res1["fixed_video_dims"], 1)
+        repaired = assert_unencrypted_draft(self.draft_path)
+        refs0 = repaired["tracks"][0]["segments"][0]["extra_material_refs"]
+        refs1 = repaired["tracks"][0]["segments"][1]["extra_material_refs"]
+        self.assertNotEqual(refs0[0], refs1[0])
+        # Second pass is idempotent
+        res2 = repair_editable(self.draft_path)
+        self.assertEqual(res2["fixed_clips"], 0)
+        self.assertEqual(res2["fixed_speeds"], 0)
+        self.assertEqual(res2["deduped_speeds"], 0)
 
 
 if __name__ == "__main__":
