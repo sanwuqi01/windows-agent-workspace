@@ -296,6 +296,57 @@ def _covered_seconds(ranges: list[tuple[int, int, str]], duration: Decimal) -> D
     return covered
 
 
+def _merge_ranges(
+    ranges: list[tuple[int, int, str]], duration_us: int,
+) -> list[tuple[int, int, str]]:
+    """Clip timed ranges to the episode and merge their union, retaining source labels."""
+    clipped = sorted(
+        (max(0, start), min(duration_us, end), label)
+        for start, end, label in ranges
+        if min(duration_us, end) > max(0, start)
+    )
+    merged: list[tuple[int, int, str]] = []
+    for start, end, label in clipped:
+        if merged and start <= merged[-1][1]:
+            left, right, sources = merged[-1]
+            labels = list(sources.split(" / "))
+            if label not in labels:
+                labels.append(label)
+            merged[-1] = (left, max(right, end), " / ".join(labels))
+        else:
+            merged.append((start, end, label))
+    return merged
+
+
+def compute_free_windows(
+    duration_us: int,
+    avoid_us: list[tuple[int, int, str]],
+    min_window_us: int = MIN_ICON_US,
+) -> list[dict[str, float]]:
+    if type(duration_us) is not int or duration_us < 0:
+        raise ValueError("duration_us 必须是非负整数")
+    if type(min_window_us) is not int or min_window_us < 0:
+        raise ValueError("min_window_us 必须是非负整数")
+    merged = _merge_ranges(avoid_us, duration_us)
+    windows = []
+    cursor = 0
+    for start, end, _ in merged:
+        if start - cursor >= min_window_us:
+            windows.append({
+                "start_s": cursor / US_PER_SECOND,
+                "end_s": start / US_PER_SECOND,
+                "duration_s": (start - cursor) / US_PER_SECOND,
+            })
+        cursor = max(cursor, end)
+    if duration_us - cursor >= min_window_us:
+        windows.append({
+            "start_s": cursor / US_PER_SECOND,
+            "end_s": duration_us / US_PER_SECOND,
+            "duration_s": (duration_us - cursor) / US_PER_SECOND,
+        })
+    return windows
+
+
 def compute_density_bounds(available_s: Decimal) -> tuple[int, int]:
     if available_s < 20:
         return 0, 2
@@ -304,12 +355,26 @@ def compute_density_bounds(available_s: Decimal) -> tuple[int, int]:
 
 
 def check_avoid_ranges(placement: Placement, ranges: list[tuple[int, int, str]]) -> None:
-    for start, end, _ in ranges:
+    for start, end, source in ranges:
         if placement.start_us < end and start < placement.end_us:
             concept = placement.item["concept_id"]
             raise ValueError(
-                f"{concept} 与空镜/全屏避让 {_format_us(start)}–{_format_us(end)}s 重叠"
+                f"{concept} 与{source} {_format_us(start)}–{_format_us(end)}s 重叠"
             )
+
+
+def _normalize_avoid_inputs(data: Any) -> list[tuple[int, int, str]]:
+    if data is _OMITTED:
+        return []
+    if isinstance(data, list) and data and not all(
+        isinstance(item, dict) and "start_s" in item for item in data
+    ):
+        result = []
+        for index, item in enumerate(data, 1):
+            result.extend(_timed_ranges(item, f"全屏避让文件[{index}]"))
+    else:
+        result = _timed_ranges(data, "全屏避让")
+    return [(start, end, "空镜/全屏避让") for start, end, _ in result]
 
 
 def compile_icon_brief(
@@ -320,6 +385,7 @@ def compile_icon_brief(
     min_gap_s: Decimal | float = Decimal(6),
     strict_density: bool = False,
     base_seed: int = DEFAULT_SEED,
+    allow_kinetic_overlap: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(brief, dict):
         raise ValueError("icon_brief 必须是 JSON 对象")
@@ -334,12 +400,19 @@ def compile_icon_brief(
     if not isinstance(items, list):
         raise ValueError("icon_brief.items 必须是数组")
 
-    avoid_us = _timed_ranges(avoid_ranges, "全屏避让") if avoid_ranges is not _OMITTED else []
+    avoid_us = _normalize_avoid_inputs(avoid_ranges)
     kinetic_us = _timed_ranges(kinetic_manifest, "纯文字排版", kinetic=True) if kinetic_manifest is not _OMITTED else []
+    duration_us = _to_us(duration)
+    hard_avoid_us = _merge_ranges(
+        avoid_us + ([] if allow_kinetic_overlap else [
+            (start, end, f"纯文字排版拍 {beat}") for start, end, beat in kinetic_us
+        ]),
+        duration_us,
+    )
     # Preserve the decimal episode duration when comparing density thresholds.
     with localcontext() as ctx:
         ctx.prec = MAX_SECONDS_PRECISION + 12
-        avoid_total = _covered_seconds(avoid_us, duration)
+        avoid_total = _covered_seconds(hard_avoid_us, duration)
         available = duration - avoid_total
         min_count, max_count = compute_density_bounds(available)
 
@@ -377,12 +450,17 @@ def compile_icon_brief(
             corner = default_corners[next_corner]
             next_corner = 1 - next_corner
         check_avoid_ranges(placement, avoid_us)
-        for start, end, beat in kinetic_us:
-            if placement.start_us < end and start < placement.end_us:
-                warnings.append(
-                    f"{concept} 与纯文字排版拍 {beat}（{_format_us(start)}–{_format_us(end)}s）"
-                    "同屏重叠，建议用对角安全角位，避开同一侧"
-                )
+        if not allow_kinetic_overlap:
+            check_avoid_ranges(placement, [
+                (start, end, f"纯文字排版拍 {beat}") for start, end, beat in kinetic_us
+            ])
+        if allow_kinetic_overlap:
+            for start, end, beat in kinetic_us:
+                if placement.start_us < end and start < placement.end_us:
+                    warnings.append(
+                        f"{concept} 与纯文字排版拍 {beat}（{_format_us(start)}–{_format_us(end)}s）"
+                        "同屏重叠，建议用对角安全角位，避开同一侧"
+                    )
         compiled.append({
             "concept_id": concept,
             "visual_subject": subject.strip(),
@@ -414,10 +492,11 @@ def compile_icon_brief(
         },
         "warnings": warnings,
         "items": compiled,
-        **({"avoid_ranges": [
+        "avoid_ranges": [
             {"start_s": start / US_PER_SECOND, "end_s": end / US_PER_SECOND}
-            for start, end, _ in avoid_us
-        ]} if avoid_us else {}),
+            for start, end, _ in hard_avoid_us
+        ],
+        "free_windows": compute_free_windows(duration_us, hard_avoid_us),
     }
 
 
@@ -512,22 +591,51 @@ def compile_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="编译 Agent 图标提案，校验动态密度、冷却间隔和避障时段")
     parser.add_argument("brief_json", type=Path, help="Agent 根据本期完整 SRT 提炼的 icon_brief.json")
     parser.add_argument("output_json", type=Path, help="外部 icon_placements.json（用 '-' 输出到 stdout）")
-    parser.add_argument("--avoid-ranges", type=Path, help="AI 空镜和重拍等全屏避让时段")
-    parser.add_argument("--kinetic-manifest", type=Path, help="纯文字排版 kinetic_manifest.json，只提示同屏")
+    parser.add_argument("--avoid-ranges", type=Path, action="append", help="AI 空镜、人名条等全屏避让时段，可重复")
+    parser.add_argument("--kinetic-manifest", type=Path, help="纯文字排版 kinetic_manifest.json，默认作为硬避让")
+    parser.add_argument("--allow-kinetic-overlap", action="store_true", help="调试兼容：纯文字排版只提示，不作硬避让")
     parser.add_argument("--min-gap", type=_decimal_argument, default=Decimal(6), help="相邻图标上一条结束到下一条开始的最小秒数")
     parser.add_argument("--strict-density", action="store_true", help="不足推荐下限时拦截")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="首个图标的固定随机种子")
     args = parser.parse_args(argv)
 
     brief = read_plan_json(args.brief_json)
-    avoid = read_plan_json(args.avoid_ranges) if args.avoid_ranges else _OMITTED
+    avoid = [read_plan_json(path) for path in args.avoid_ranges] if args.avoid_ranges else _OMITTED
     kinetic = read_plan_json(args.kinetic_manifest) if args.kinetic_manifest else _OMITTED
     placements = compile_icon_brief(
         brief, avoid_ranges=avoid, kinetic_manifest=kinetic,
         min_gap_s=args.min_gap, strict_density=args.strict_density, base_seed=args.seed,
+        allow_kinetic_overlap=args.allow_kinetic_overlap,
     )
     if _write_plan(args.output_json, placements):
         print(f"ICON_COMPILE_OK: {len(placements['items'])} icons -> {args.output_json}")
+    return 0
+
+
+def free_windows_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="计算全片未被视觉占位轨使用的裸口播窗口")
+    parser.add_argument("--duration", type=_decimal_argument, required=True, help="全片时长（秒）")
+    parser.add_argument("--avoid-ranges", type=Path, action="append", help="避让 JSON，可重复传入")
+    parser.add_argument("--kinetic-manifest", type=Path, help="纯文字排版 kinetic_manifest.json")
+    parser.add_argument("--min-duration", type=_decimal_argument, default=Decimal("2.5"), help="最短窗口秒数，默认 2.5")
+    parser.add_argument("--output", type=Path, default=None, help="可选外部 JSON 路径，默认 stdout")
+    args = parser.parse_args(argv)
+    duration = _seconds(args.duration, "duration")
+    minimum = _seconds(args.min_duration, "min_duration")
+    if duration < 0 or minimum < 0:
+        raise ValueError("duration 和 min_duration 必须大于等于 0")
+    avoid = []
+    for index, path in enumerate(args.avoid_ranges or [], 1):
+        avoid.extend(_timed_ranges(read_plan_json(path), f"全屏避让文件[{index}]"))
+    if args.kinetic_manifest:
+        avoid.extend((start, end, f"纯文字排版拍 {beat}") for start, end, beat in
+                     _timed_ranges(read_plan_json(args.kinetic_manifest), "纯文字排版", kinetic=True))
+    duration_us = _to_us(duration)
+    data = {"duration_s": float(duration), "avoid_ranges": [
+        {"start_s": start / US_PER_SECOND, "end_s": end / US_PER_SECOND}
+        for start, end, _ in _merge_ranges(avoid, duration_us)
+    ], "free_windows": compute_free_windows(duration_us, avoid, _to_us(minimum))}
+    _write_plan(args.output, data)
     return 0
 
 

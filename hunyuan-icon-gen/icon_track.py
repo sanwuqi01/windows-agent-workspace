@@ -32,7 +32,7 @@ from typing import Any, Callable
 
 from plan_icons import (
     DEFAULT_SCALE, SAFE_CORNERS, TOKENS, TRACK_DEFAULTS, US_PER_SECOND,
-    _covered_seconds, _number, _seconds, _timed_ranges, check_avoid_ranges, compute_density_bounds,
+    _covered_seconds, _format_us, _number, _seconds, _timed_ranges, check_avoid_ranges, compute_density_bounds,
     read_plan_json, validate_placements, validated_concept_id,
     EXCLUDED_RUNTIME_TOP_DIRS as EXCLUDED_RUNTIME_TOP_DIRS,
     assert_external_path as _assert_outside_repo,
@@ -567,6 +567,7 @@ def inject_icon_track(
     http_config: tuple[str, str] | None = None,
     shared_cache: Path | None = None,
     get_http_config: Callable[[], tuple[str, str]] | None = None,
+    allow_draft_track_overlap: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(placements, dict):
         raise ValueError("icon_placements 必须是对象")
@@ -603,7 +604,10 @@ def inject_icon_track(
             raise ValueError("pacing_summary 必须是对象")
         min_gap = _seconds(pacing.get("min_gap_s", 6), "min_gap_s")
         if "avoid_ranges" in placements:
-            avoid = _timed_ranges(placements["avoid_ranges"], "全屏避让")
+            avoid = [
+                (start, end, "空镜/全屏避让")
+                for start, end, _ in _timed_ranges(placements["avoid_ranges"], "全屏避让")
+            ]
         if duration is not None:
             available = duration - _covered_seconds(avoid, duration)
             _, max_count = compute_density_bounds(available)
@@ -620,11 +624,39 @@ def inject_icon_track(
                 raise ValueError("pacing_summary.duration_s 必须大于等于 0")
             duration = min(declared, duration) if duration is not None else declared
 
+    draft_visual_ranges = []
+    if not allow_draft_track_overlap:
+        wanted = ("纯文字排版", "ai空镜", "空镜", "医生人名条", "人名条")
+        excluded = ("主口播", "口播", "字幕", "音效", "章节进度条")
+        for track in tracks:
+            name = " / ".join(str(track.get(key, "")) for key in ("name", "id"))
+            folded = name.casefold()
+            compact = re.sub(r"\s+", "", folded)
+            if (track.get("hunyuan_icon_managed") is True
+                    or str(track.get("type", "")).casefold() in {"audio", "sound", "text"}
+                    or any(token in compact for token in excluded)
+                    or not any(re.sub(r"\s+", "", token) in compact for token in wanted)):
+                continue
+            track_name = str(track.get("name") or track.get("id") or "未命名视觉占位轨")
+            for segment in track.get("segments", []):
+                timerange = segment.get("target_timerange", {})
+                if not isinstance(timerange, dict):
+                    continue
+                start, length = timerange.get("start"), timerange.get("duration")
+                if type(start) is int and type(length) is int and start >= 0 and length > 0:
+                    draft_visual_ranges.append((start, start + length, track_name))
+
     valid = validate_placements(items, duration_s=duration, min_gap_s=min_gap, max_count=max_count, strict=strict)
     prepared = []
     for placement in valid:
         item = placement.item
         check_avoid_ranges(placement, avoid)
+        for start, end, track_name in draft_visual_ranges:
+            if placement.start_us < end and start < placement.end_us:
+                raise ValueError(
+                    f"{item.get('concept_id')} 与草稿视觉占位轨「{track_name}」"
+                    f" {_format_us(start)}–{_format_us(end)}s 重叠"
+                )
         corner = item.get("corner", "top_right")
         if not isinstance(corner, str) or corner not in SAFE_CORNERS:
             raise ValueError(f"无效角位 {corner}（可选：{sorted(SAFE_CORNERS)}）")
@@ -760,6 +792,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--endpoint", default=None, help="可选：CloudBase HTTP 触发 URL")
     parser.add_argument("--token", default=None, help="可选：X-Icon-Token 口令")
     parser.add_argument("--config", type=Path, default=None, help="可选：非仓库本机配置文件路径")
+    parser.add_argument("--allow-draft-track-overlap", action="store_true", help="调试：允许图标与草稿内视觉占位轨重叠")
     args = parser.parse_args(args_list)
 
     @cache
@@ -770,6 +803,7 @@ def main(argv: list[str] | None = None) -> int:
     res = inject_icon_track(
         args.draft, placements, cache_dir=args.cache_dir, shared_cache=args.shared_cache,
         get_http_config=get_http_config if args.auto_generate else None,
+        allow_draft_track_overlap=args.allow_draft_track_overlap,
     )
     print(f"ICON_TRACK_INJECTED: {res['count']} icons -> {args.draft} (track={res['track_name']}, render_index={res['render_index']})")
     return 0

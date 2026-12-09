@@ -1,5 +1,5 @@
 """Tests for v3 compilation, CloudBase caching and Jianying injection."""
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from decimal import Decimal
 from io import BytesIO, StringIO
 import json
@@ -341,16 +341,27 @@ class IconCompileTests(unittest.TestCase):
             with self.subTest(avoid=avoid), self.assertRaisesRegex(ValueError, "全屏避让"):
                 plan_icons.compile_icon_brief(brief(12, proposal()), avoid_ranges=avoid)
 
-    def test_kinetic_manifest_warns_with_context_but_does_not_change_density(self):
+    def test_kinetic_manifest_is_hard_avoidance_unless_compatibility_enabled(self):
         manifest = {"clips": [
             {"id": "beat_07", "start_s": 4, "duration_s": 3},
             {"id": "beat_08", "start_s": 7, "duration_s": 3},
         ]}
-        result = plan_icons.compile_icon_brief(brief(15, proposal()), kinetic_manifest=manifest)
+        with self.assertRaisesRegex(ValueError, "salmon_dha.*纯文字排版拍 beat_07.*4–7s 重叠"):
+            plan_icons.compile_icon_brief(brief(15, proposal()), kinetic_manifest=manifest)
+        result = plan_icons.compile_icon_brief(
+            brief(15, proposal()), kinetic_manifest=manifest, allow_kinetic_overlap=True,
+        )
         self.assertEqual(result["pacing_summary"]["available_s"], 15)
         self.assertEqual(result["items"][0]["corner"], "top_right")
         self.assertEqual(len(result["warnings"]), 1)
         self.assertRegex(result["warnings"][0], "salmon_dha.*beat_07.*对角安全角位")
+        clear = plan_icons.compile_icon_brief(brief(15, proposal(start=10)), kinetic_manifest=manifest)
+        self.assertEqual(clear["pacing_summary"]["available_s"], 9)
+        self.assertEqual(clear["avoid_ranges"], [{"start_s": 4, "end_s": 10}])
+        self.assertEqual(clear["free_windows"], [
+            {"start_s": 0.0, "end_s": 4.0, "duration_s": 4.0},
+            {"start_s": 10.0, "end_s": 15.0, "duration_s": 5.0},
+        ])
 
     def test_cooldown_is_measured_from_previous_end(self):
         first = proposal()
@@ -399,6 +410,81 @@ class IconCompileTests(unittest.TestCase):
             for name in plan_icons.EXCLUDED_RUNTIME_TOP_DIRS:
                 plan_icons.assert_external_path(repo / name / "icon_placements.json")
 
+    def test_cli_repeated_avoid_ranges_and_free_windows(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            brief_path = write_json(root / "brief.json", brief(12))
+            avoid_a = write_json(root / "empty-shots.json", {"shots": [{"start_s": 2, "end_s": 4}]})
+            avoid_b = write_json(root / "namebar.json", {"ranges": [{"start_s": 6, "end_s": 7}]})
+            kinetic = write_json(root / "kinetic.json", {"clips": [
+                {"id": "beat-2", "start_s": 4, "end_s": 6},
+                {"id": "tiny", "start_s": 9, "end_s": 9.5},
+            ]})
+            output = root / "placements.json"
+            cli.main([
+                "compile", str(brief_path), str(output), "--avoid-ranges", str(avoid_a),
+                "--avoid-ranges", str(avoid_b), "--kinetic-manifest", str(kinetic),
+            ])
+            compiled = read_json(output)
+            self.assertEqual(compiled["pacing_summary"]["available_s"], 6.5)
+            self.assertEqual(compiled["avoid_ranges"], [
+                {"start_s": 2.0, "end_s": 7.0}, {"start_s": 9.0, "end_s": 9.5},
+            ])
+
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                cli.main([
+                    "free-windows", "--duration", "12", "--avoid-ranges", str(avoid_a),
+                    "--avoid-ranges", str(avoid_b), "--kinetic-manifest", str(kinetic),
+                ])
+            windows = json.loads(stdout.getvalue())
+            self.assertEqual(windows["free_windows"], [
+                {"start_s": 9.5, "end_s": 12.0, "duration_s": 2.5},
+            ])
+            self.assertEqual(plan_icons.compute_free_windows(
+                10_000_000, [(2_000_000, 7_500_000, "occupied")],
+            ), [{"start_s": 7.5, "end_s": 10.0, "duration_s": 2.5}])
+
+    def test_inject_fails_closed_on_existing_visual_tracks_and_ignores_nonvisual_tracks(self):
+        for track_name in ("纯文字排版", "AI空镜", "医生人名条"):
+            with self.subTest(track_name=track_name), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                draft_path = new_draft(root / "draft.json", 15_000_000)
+                draft = read_json(draft_path)
+                draft["tracks"].append({"name": track_name, "type": "video", "segments": [{
+                    "material_id": "main",
+                    "target_timerange": {"start": 3_000_000, "duration": 4_000_000},
+                }]})
+                write_json(draft_path, draft)
+                placements = plan_icons.compile_icon_brief(brief(15, proposal(start=5)))
+                with self.assertRaisesRegex(ValueError, rf"草稿视觉占位轨「{track_name}」 3–7s 重叠"):
+                    icon_track.inject_icon_track(
+                        draft_path, placements, cache_dir=root / "cache",
+                    )
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            raw = root / "raw.png"
+            render_test_icon(raw)
+            draft_path = new_draft(root / "draft.json", 15_000_000)
+            draft = read_json(draft_path)
+            for name in ("主口播", "章节进度条"):
+                draft["tracks"].append({"name": name, "type": "video", "segments": [{
+                    "material_id": "main",
+                    "target_timerange": {"start": 2_000_000, "duration": 5_000_000},
+                }]})
+            draft["tracks"].append({"name": "纯文字排版", "type": "video", "segments": [{
+                "material_id": "main",
+                "target_timerange": {"start": 2_000_000, "duration": 5_000_000},
+            }]})
+            write_json(draft_path, draft)
+            placements = plan_icons.compile_icon_brief(brief(15, proposal(start=3)))
+            placements["items"][0]["source"] = str(raw)
+            result = icon_track.inject_icon_track(
+                draft_path, placements, cache_dir=root / "cache", allow_draft_track_overlap=True,
+            )
+            self.assertEqual(result["count"], 1)
+
     def test_cli_routes_all_commands(self):
         for subcommand, module, entrypoint, forwarded in (
             ("compile", plan_icons, "compile_main", ["fixture", "--flag"]),
@@ -428,7 +514,7 @@ class SharedCacheTests(unittest.TestCase):
                 for ep in (1, 2):
                     episode = root / f"ep{ep}"
                     episode.mkdir()
-                    source = write_json(episode / "icon_brief.json", {**brief(15, proposal()), "episode_id": f"ep{ep}"})
+                    source = write_json(episode / "icon_brief.json", {**brief(15, proposal(start=5.5)), "episode_id": f"ep{ep}"})
                     output = episode / "icon_placements.json"
                     draft = new_draft(episode / "draft_content.json", 15_000_000)
                     local = episode / "icons_cache"
@@ -437,9 +523,11 @@ class SharedCacheTests(unittest.TestCase):
                         "--kinetic-manifest", str(kinetic), "--min-gap", "5", "--seed", "81",
                     ]), 0)
                     placements = read_json(output)
-                    self.assertEqual(placements["pacing_summary"]["available_s"], 13)
+                    self.assertEqual(placements["pacing_summary"]["available_s"], 11)
                     self.assertEqual(placements["pacing_summary"]["min_gap_s"], 5)
-                    self.assertRegex(placements["warnings"][0], "beat_01")
+                    self.assertEqual(placements["avoid_ranges"], [
+                        {"start_s": 3.0, "end_s": 5.0}, {"start_s": 10.0, "end_s": 12.0},
+                    ])
                     self.assertNotIn("source", placements["items"][0])
 
                     args = ["inject", str(output), "--draft", str(draft), "--cache-dir", str(local),
@@ -471,7 +559,7 @@ class SharedCacheTests(unittest.TestCase):
                     self.assertEqual(len(result["materials"]["videos"]), 2)
                     self.assertEqual(result["materials"]["videos"][1]["path"], str(local_png))
                     segment, = result["tracks"][1]["segments"]
-                    self.assertEqual(segment["target_timerange"], {"start": 2_000_000, "duration": 3_500_000})
+                    self.assertEqual(segment["target_timerange"], {"start": 5_500_000, "duration": 3_500_000})
                     self.assertEqual(segment["render_index"], 11500)
                     self.assertEqual(segment["clip"]["scale"], {"x": 0.28, "y": 0.28})
 
@@ -567,7 +655,11 @@ class PlacementRegressionTests(unittest.TestCase):
                 timed = [{"id": "beat_1", "start_s": 1, "end_s": end, "duration_s": length}]
                 with self.assertRaisesRegex(ValueError, r"1–2\.001s 重叠"):
                     plan_icons.compile_icon_brief(data, avoid_ranges={"shots": timed})
-                with_kinetic = plan_icons.compile_icon_brief(data, kinetic_manifest={"clips": timed})
+                with self.assertRaisesRegex(ValueError, "纯文字排版拍 beat_1"):
+                    plan_icons.compile_icon_brief(data, kinetic_manifest={"clips": timed})
+                with_kinetic = plan_icons.compile_icon_brief(
+                    data, kinetic_manifest={"clips": timed}, allow_kinetic_overlap=True,
+                )
                 self.assertRegex(with_kinetic["warnings"][-1], r"beat_1（1–2\.001s）同屏重叠")
                 without_items = plan_icons.compile_icon_brief(brief(21.0005), avoid_ranges=timed)
                 self.assertEqual(without_items["avoid_ranges"], [{"start_s": 1, "end_s": 2.001}])

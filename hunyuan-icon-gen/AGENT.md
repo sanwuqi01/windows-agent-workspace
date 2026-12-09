@@ -31,14 +31,16 @@
 ## 2. 编译密度和避障
 
 ```bat
-hunyuan-icon-gen\run.cmd compile "<本期工作目录>\icon_brief.json" "<本期工作目录>\icon_placements.json" --avoid-ranges "<本期工作目录>\avoid_ranges.json" --kinetic-manifest "<本期工作目录>\kinetic_manifest.json"
+hunyuan-icon-gen\run.cmd free-windows --duration 72.4 --avoid-ranges "<本期工作目录>\empty_shots.json" --avoid-ranges "<本期工作目录>\namebar_ranges.json" --kinetic-manifest "<本期工作目录>\kinetic_manifest.json"
+hunyuan-icon-gen\run.cmd compile "<本期工作目录>\icon_brief.json" "<本期工作目录>\icon_placements.json" --avoid-ranges "<本期工作目录>\empty_shots.json" --avoid-ranges "<本期工作目录>\namebar_ranges.json" --kinetic-manifest "<本期工作目录>\kinetic_manifest.json"
 ```
 
-- 将已定位的 AI 空镜、重拍等全屏避让时段放入 `--avoid-ranges`。支持 `[{ "start_s": 10, "end_s": 15 }]`、`{"ranges": [...]}`、`{"shots": [{ "start_s": 10, "duration_s": 5 }]}` 和 `{"clips": [...]}`。避让和纯文字排版条目同时提供 `end_s`、`duration_s` 时，按整数微秒计算两种终点，最多允许相差 1000 微秒，并取较晚终点。编译器先把避让区间限制到全片时长内，合并后只扣一次。图标与避让时段重叠至少 1 微秒时拦截，并报告图标 ID 和冲突时段。
+- 图标轨与所有视觉占位轨严格时间轴互补：AI 空镜/重拍、人名条和 `--kinetic-manifest` 中的纯文字排版 clips 默认统一作为硬避让区间。`--avoid-ranges` 可重复传入，传入多个文件与 kinetic manifest 后按整数微秒求并集，再从 `available_s` 中扣除；图标与任一占位区间重叠至少 1 微秒即报错，并指出来源及起止秒数。避让条目支持 `[{ "start_s": 10, "end_s": 15 }]`、`{"ranges": [...]}`、`{"shots": [{ "start_s": 10, "duration_s": 5 }]}` 和 `{"clips": [...]}`。同一条目同时提供 `end_s`、`duration_s` 时，按整数微秒计算两种终点，最多允许相差 1000 微秒，并取较晚终点。
+- `free-windows --duration <秒>` 可在写 `icon_brief.json` 前列出裸口播空档；可重复指定 `--avoid-ranges` 并提供 `--kinetic-manifest`，默认只显示至少 2.5 秒的窗口，可用 `--min-duration` 调整阈值。结果 JSON 输出到 stdout，也可用 `--output` 写入外部工作目录。
 - 可用口播少于 20 秒时推荐 0–2 个。其余按每 12–18 秒一个计算，下限取 `max(2, floor(available_s / 18))` 并封顶 6，上限取 `max(下限 + 1, ceil(available_s / 12))` 并封顶 8。30 秒推荐 2–3 个，48 秒推荐 2–4 个，72 秒推荐 4–6 个。
 - 图标数超过推荐上限即拦截。低于下限时允许精简方案，包括 0 个，并在 `pacing_summary.density_status` 写入 `below_minimum`，同时输出 `density_warning`。传入 `--strict-density` 时低于下限也拦截。
-- 上一图结束到下一图开始默认至少隔 6 秒，可用 `--min-gap` 调整。全屏避让和纯文字排版参数均可省略。单独传入 `--kinetic-manifest` 时，`clips` 同屏重叠会在 `warnings[]` 标记拍号和时段，供 Agent 或剪辑人员避开同侧。
-- 输出的 v3 `icon_placements.json` 包含 `pacing_summary`、`warnings[]`、带 `prompt` 的 `items[]`，以及提供过避让数据时的有效区间。注入时按草稿真实主轨时长（含连续静帧）和计划中的有效避让区间重算密度上限，并复核数量、片尾、时码、冷却和避让。编译只写 JSON，`-` 可改为输出到 stdout。
+- 上一图结束到下一图开始默认至少隔 6 秒，可用 `--min-gap` 调整。占位轨扣除后空档不足时可正常精简到零个图标（除非显式使用 `--strict-density`）。极特殊兼容调试可传 `--allow-kinetic-overlap`，此时纯文字排版退回软警告，不进入硬避让。
+- 输出的 v3 `icon_placements.json` 包含 `pacing_summary`、`warnings[]`、带 `prompt` 的 `items[]`、合并后的全量硬避让 `avoid_ranges[]` 和过滤短碎片后的 `free_windows[]`。注入时按草稿真实主轨时长（含连续静帧）、计划避让区间及草稿内已有纯文字排版/AI 空镜/人名条视觉轨复核密度上限、数量、片尾、时码、冷却和避让；与草稿占位轨重叠至少 1 微秒时 fail-closed。仅供调试时可加 `--allow-draft-track-overlap` 放行草稿轨冲突。编译只写 JSON，`-` 可改为输出到 stdout。
 
 ## 3. 生成、去背并上轨
 
