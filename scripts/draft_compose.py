@@ -300,7 +300,13 @@ def _repair_editable(draft: dict, default_width: int = 1080, default_height: int
 
     used_speed_ids: set[str] = set()
     stats = dict.fromkeys(("fixed_tracks", "fixed_clips", "fixed_speeds", "deduped_speeds",
-                           "fixed_video_dims", "fixed_material_flags", "fixed_segment_fields"), 0)
+                           "fixed_video_dims", "fixed_material_flags", "fixed_segment_fields",
+                           "fixed_subtitle_types"), 0)
+
+    for text_mat in materials.get("texts", []):
+        if isinstance(text_mat, dict) and text_mat.get("type") == "subtitle":
+            text_mat["type"] = "text"
+            stats["fixed_subtitle_types"] += 1
 
     for video in videos:
         if isinstance(video, dict):
@@ -308,9 +314,11 @@ def _repair_editable(draft: dict, default_width: int = 1080, default_height: int
             stats["fixed_video_dims"] += _fill_video_dimensions(video, default_width, default_height)
 
     for track in tracks:
-        if not isinstance(track, dict) or track.get("type") != "video":
+        if not isinstance(track, dict) or track.get("type") not in {"video", "text"}:
             continue
         stats["fixed_tracks"] += _fill_missing(track, {"attribute": 0, "flag": 0})
+        if track.get("type") != "video":
+            continue
 
         for seg in track.get("segments", []):
             if not isinstance(seg, dict):
@@ -509,12 +517,50 @@ def _remap_subtitle_styles(styles: list, boundaries: list[int]) -> list:
     return mapped
 
 
+_HIGHLIGHT_YELLOW_RGB = [1.0, 245 / 255, 137 / 255]
+
+
+def _color_close(actual: object, expected: list[float]) -> bool:
+    return (isinstance(actual, list) and len(actual) == 3
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                    and abs(float(v) - e) < 1e-4 for v, e in zip(actual, expected)))
+
+
+def _recolor_highlight_styles(styles: list) -> tuple[list, bool]:
+    changed = False
+    updated = []
+    for style in styles:
+        if not isinstance(style, dict):
+            updated.append(style)
+            continue
+        fill = style.get("fill")
+        solid = fill.get("content", {}).get("solid") if isinstance(fill, dict) and isinstance(fill.get("content"), dict) else None
+        if isinstance(solid, dict) and "color" in solid and not _color_close(solid["color"], _HIGHLIGHT_YELLOW_RGB):
+            copied = deepcopy(style)
+            copied["fill"]["content"]["solid"]["color"] = list(_HIGHLIGHT_YELLOW_RGB)
+            updated.append(copied)
+            changed = True
+        else:
+            updated.append(style)
+    return updated, changed
+
+
 def _clean_subtitles(draft: dict) -> dict:
-    stats = {"cleaned_texts": 0, "removed_commas": 0}
+    stats = {"cleaned_texts": 0, "removed_commas": 0, "recolored_highlights": 0}
     materials = draft.get("materials")
     rows = materials.get("texts") if isinstance(materials, dict) else None
     if not isinstance(rows, list):
         return stats
+
+    highlight_ids = set()
+    for track in draft.get("tracks", []):
+        if not isinstance(track, dict) or track.get("type") != "text":
+            continue
+        tname = str(track.get("name", "")).casefold()
+        if "重点" in tname or "highlight" in tname:
+            for seg in track.get("segments", []):
+                if isinstance(seg, dict) and isinstance(seg.get("material_id"), str):
+                    highlight_ids.add(seg["material_id"])
 
     for row in rows:
         content = row.get("content") if isinstance(row, dict) else None
@@ -531,6 +577,7 @@ def _clean_subtitles(draft: dict) -> dict:
             text = payload["text"]
 
         cleaned, boundaries = _clean_subtitle_text(text)
+        recolored = False
         if payload is None:
             if cleaned == text:
                 continue
@@ -538,14 +585,19 @@ def _clean_subtitles(draft: dict) -> dict:
         else:
             styles = payload.get("styles")
             mapped = _remap_subtitle_styles(styles, boundaries) if isinstance(styles, list) else styles
-            if cleaned == text and mapped == styles:
+            if isinstance(mapped, list) and row.get("id") in highlight_ids:
+                mapped, recolored = _recolor_highlight_styles(mapped)
+            if cleaned == text and mapped == styles and not recolored:
                 continue
             payload["text"] = cleaned
             if isinstance(styles, list):
                 payload["styles"] = mapped
             row["content"] = json.dumps(payload, ensure_ascii=False)
-        stats["cleaned_texts"] += 1
-        stats["removed_commas"] += text.count(",") + text.count("，")
+        if cleaned != text:
+            stats["cleaned_texts"] += 1
+            stats["removed_commas"] += text.count(",") + text.count("，")
+        if recolored:
+            stats["recolored_highlights"] += 1
     return stats
 
 
@@ -633,9 +685,9 @@ def _pack_media(draft: dict, source_dir: Path) -> tuple[list, dict[Path, str]]:
 
 def pack_draft(draft_path: str | Path, out_dir: str | Path, *,
                clean_subtitles: bool = True, repair_editable: bool = True,
-               sync_draft_info: bool = True) -> dict:
+               sync_draft_info: bool = True, skip_process_check: bool = False) -> dict:
     """Publish a verified draft with one local copy of each referenced media file."""
-    assert_jianying_closed()
+    assert_jianying_closed(skip_process_check)
     src = Path(draft_path).resolve()
     requested = Path(out_dir)
     out = requested.resolve()
@@ -813,6 +865,7 @@ def main(argv: list[str] | None = None) -> int:
     pack = sub.add_parser("pack-draft", description="将引用的素材分类复制到独立的剪映工程目录。")
     pack.add_argument("draft")
     pack.add_argument("--out-dir", required=True)
+    pack.add_argument("--skip-process-check", action="store_true", help="打包到外部暂存目录时跳过剪映进程检测")
     for flag, help_text in (
         ("clean-subtitles", "清理字幕逗号"),
         ("repair-editable", "补齐剪映原生编辑字段"),
@@ -841,7 +894,8 @@ def main(argv: list[str] | None = None) -> int:
             result = clean_subtitles(args.draft, args.out)
         elif args.command == "pack-draft":
             result = pack_draft(args.draft, args.out_dir, clean_subtitles=args.clean_subtitles,
-                                repair_editable=args.repair_editable, sync_draft_info=args.sync_draft_info)
+                                repair_editable=args.repair_editable, sync_draft_info=args.sync_draft_info,
+                                skip_process_check=args.skip_process_check)
         else:
             result = update_ledger(args.batch_dir, args.subject, args.episode, args.dst,
                                    [item for group in args.set for item in group], args.add_shot, args.reviewer)

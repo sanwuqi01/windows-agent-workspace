@@ -429,6 +429,7 @@ class DraftComposeTests(unittest.TestCase):
         self.write_draft()
         result = clean_subtitles(self.draft_path)
         self.assertEqual(result, {"ok": True, "cleaned_texts": 4, "removed_commas": 10,
+                                  "recolored_highlights": 0,
                                   "sha256": verify_draft(self.draft_path)["sha256"]})
         rows = assert_unencrypted_draft(self.draft_path)["materials"]["texts"]
         cleaned = json.loads(rows[0]["content"])
@@ -610,6 +611,38 @@ class DraftComposeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "草稿不是未加密 JSON"):
             pack_draft(self.draft_path, out)
         self.assertEqual(set(self.root.iterdir()), {self.source})
+
+    def test_repair_converts_subtitle_type_and_clean_recolors_highlight_to_fff589(self):
+        self.draft["tracks"].extend([
+            {"type": "text", "name": "字幕_01", "segments": [{"material_id": "sub1", "target_timerange": {"start": 0, "duration": 1_000_000}}]},
+            {"type": "text", "name": "重点词强调", "segments": [{"material_id": "hl1", "target_timerange": {"start": 0, "duration": 1_000_000}}]},
+        ])
+        self.draft["materials"]["texts"] = [
+            {"id": "sub1", "type": "subtitle", "content": json.dumps({
+                "text": "普通,字幕",
+                "styles": [{"range": [0, 5], "fill": {"content": {"solid": {"color": [1.0, 1.0, 1.0]}}}}],
+            }, ensure_ascii=False)},
+            {"id": "hl1", "type": "text", "content": json.dumps({
+                "text": "重点词",
+                "styles": [{"range": [0, 3], "fill": {"content": {"solid": {"color": [1.0, 0.15, 0.15]}}}}],
+            }, ensure_ascii=False)},
+        ]
+        self.write_draft()
+        rep = repair_editable(self.draft_path)
+        self.assertEqual(rep["fixed_subtitle_types"], 1)
+        self.assertEqual(repair_editable(self.draft_path)["fixed_subtitle_types"], 0)
+        cln = clean_subtitles(self.draft_path)
+        self.assertEqual(cln["cleaned_texts"], 1)
+        self.assertEqual(cln["recolored_highlights"], 1)
+        self.assertEqual(clean_subtitles(self.draft_path)["recolored_highlights"], 0)
+        draft = assert_unencrypted_draft(self.draft_path)
+        by_id = {t["id"]: t for t in draft["materials"]["texts"]}
+        self.assertEqual(by_id["sub1"]["type"], "text")
+        self.assertEqual(json.loads(by_id["sub1"]["content"])["styles"][0]["fill"]["content"]["solid"]["color"], [1.0, 1.0, 1.0])
+        hl_color = json.loads(by_id["hl1"]["content"])["styles"][0]["fill"]["content"]["solid"]["color"]
+        self.assertAlmostEqual(hl_color[0], 1.0, places=4)
+        self.assertAlmostEqual(hl_color[1], 245 / 255, places=4)
+        self.assertAlmostEqual(hl_color[2], 137 / 255, places=4)
 
 
 if __name__ == "__main__":
