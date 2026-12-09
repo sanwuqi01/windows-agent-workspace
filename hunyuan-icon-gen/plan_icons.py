@@ -23,7 +23,9 @@ DEFAULT_SEED = 20261207
 _OMITTED = object()
 US_PER_SECOND = 1_000_000
 MAX_SECONDS = 86_400
-MIN_ICON_US = 2_500_000
+MIN_ICON_US = 1_500_000
+MIN_ICON_S = Decimal(MIN_ICON_US) / US_PER_SECOND
+DEFAULT_MIN_GAP_S = Decimal("0.5")
 DEFAULT_TAIL_GUARD_US = 1_500_000
 DEFAULT_TAIL_GUARD_S = Decimal(DEFAULT_TAIL_GUARD_US).scaleb(-6)
 TAIL_TOLERANCE_S = Decimal("0.05")
@@ -203,8 +205,8 @@ def validate_placements(
         length = _seconds(length, f"{concept}.duration_s")
         if start < 0:
             raise ValueError(f"{concept} 的 start_s 必须 ≥ 0")
-        if strict and not Decimal("2.5") <= length <= Decimal("4.5"):
-            raise ValueError(f"{concept} 的 duration_s 必须在 2.5–4.5 秒内")
+        if strict and not MIN_ICON_S <= length <= Decimal("4.5"):
+            raise ValueError(f"{concept} 的 duration_s 必须在 {MIN_ICON_S}–4.5 秒内")
         if length <= 0:
             raise ValueError(f"{concept} 的 duration_s 必须大于 0")
 
@@ -380,12 +382,13 @@ def _max_fittable(windows_us: list[tuple[int, int]], min_gap_us: int) -> int:
 
 
 def compute_density_bounds(usable_s: Decimal, max_fittable: int | None = None) -> tuple[int, int]:
-    if usable_s < 15:
-        return 0, 2
+    if usable_s < 10:
+        return 0, max(2, max_fittable or 2)
     raw_min = max(2, int(usable_s // 16))
-    raw_max = max(raw_min + 1, math.ceil(usable_s / 8))
-    minimum = min(raw_min, max_fittable) if max_fittable is not None else raw_min
-    return minimum, raw_max
+    if max_fittable is not None:
+        minimum = min(raw_min, max_fittable)
+        return minimum, max(minimum, max_fittable)
+    return raw_min, max(raw_min + 1, math.ceil(usable_s / Decimal("2.5")))
 
 
 def check_avoid_ranges(placement: Placement, ranges: list[tuple[int, int, str]]) -> None:
@@ -416,7 +419,7 @@ def compile_icon_brief(
     *,
     avoid_ranges: Any = _OMITTED,
     kinetic_manifest: Any = _OMITTED,
-    min_gap_s: Decimal | float = Decimal(6),
+    min_gap_s: Decimal | float = DEFAULT_MIN_GAP_S,
     tail_guard_s: Decimal | float = DEFAULT_TAIL_GUARD_S,
     strict_density: bool = False,
     base_seed: int = DEFAULT_SEED,
@@ -638,7 +641,8 @@ def compile_main(argv: list[str]) -> int:
     parser.add_argument("--avoid-ranges", type=Path, action="append", help="AI 空镜、人名条等全屏避让时段，可重复")
     parser.add_argument("--kinetic-manifest", type=Path, help="纯文字排版 kinetic_manifest.json，默认作为硬避让")
     parser.add_argument("--allow-kinetic-overlap", action="store_true", help="调试兼容：纯文字排版只提示，不作硬避让")
-    parser.add_argument("--min-gap", type=_decimal_argument, default=Decimal(6), help="相邻图标上一条结束到下一条开始的最小秒数")
+    parser.add_argument("--min-gap", type=_decimal_argument, default=DEFAULT_MIN_GAP_S,
+                        help=f"相邻图标上一条结束到下一条开始的最小秒数，默认 {DEFAULT_MIN_GAP_S}")
     parser.add_argument("--tail-guard", type=_decimal_argument, default=DEFAULT_TAIL_GUARD_S, help="片尾留白秒数，默认 1.5，0 关闭")
     parser.add_argument("--strict-density", action="store_true", help="不足推荐下限时拦截")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="首个图标的固定随机种子")
@@ -662,7 +666,8 @@ def free_windows_main(argv: list[str]) -> int:
     parser.add_argument("--duration", type=_decimal_argument, required=True, help="全片时长（秒）")
     parser.add_argument("--avoid-ranges", type=Path, action="append", help="避让 JSON，可重复传入")
     parser.add_argument("--kinetic-manifest", type=Path, help="纯文字排版 kinetic_manifest.json")
-    parser.add_argument("--min-duration", type=_decimal_argument, default=Decimal("2.5"), help="最短窗口秒数，默认 2.5")
+    parser.add_argument("--min-duration", type=_decimal_argument, default=MIN_ICON_S,
+                        help=f"最短窗口秒数，默认 {MIN_ICON_S}")
     parser.add_argument("--tail-guard", type=_decimal_argument, default=DEFAULT_TAIL_GUARD_S, help="片尾留白秒数，默认 1.5，0 关闭")
     parser.add_argument("--output", type=Path, default=None, help="可选外部 JSON 路径，默认 stdout")
     args = parser.parse_args(argv)

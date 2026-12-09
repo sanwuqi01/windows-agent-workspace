@@ -146,40 +146,40 @@ function computeBeatSchedule(beat, variantIdx) {
     ? { ...profiles[variantIdx % profiles.length], ...beat.anim_overrides }
     : profiles[variantIdx % profiles.length];
 
-  // Calm, breathing editorial stagger scaled gracefully with beat duration
-  const span = Math.min(dur * 0.48, 2.4 * PACE);
-  const enter = (base) => Number(Math.min(dur * 0.55, base * PACE).toFixed(3));
+  // Crisp, speech-synced editorial stagger: all segments unfold within ~0.75s so text hits the exact spoken cue
+  const span = Math.min(dur * 0.28, 0.75 * PACE);
+  const enter = (base) => Number(Math.min(dur * 0.35, base * PACE).toFixed(3));
   const at = (ratio) => Number((span * ratio).toFixed(3));
 
   if (beat.layout === 'cross_overlap') {
     return [
-      { key: 'wm', anim: profile.wm, delay: at(0.0), enter_dur: enter(0.95), sfx: true },
-      { key: 'cross', anim: profile.cross, delay: at(0.28), enter_dur: enter(0.98), sfx: true },
-      { key: 'punch', anim: profile.punch, delay: at(0.68), enter_dur: enter(0.92), sfx: true },
+      { key: 'wm', anim: profile.wm, delay: at(0.0), enter_dur: enter(0.42), sfx: true },
+      { key: 'cross', anim: profile.cross, delay: at(0.32), enter_dur: enter(0.45), sfx: true },
+      { key: 'punch', anim: profile.punch, delay: at(0.72), enter_dur: enter(0.42), sfx: true },
     ];
   }
   if (beat.layout === 'staircase_stagger') {
     return [
-      { key: 'bgnum', anim: profile.bgnum, delay: at(0.0), enter_dur: enter(1.05), sfx: false },
-      { key: 's1', anim: profile.s1, delay: at(0.14), enter_dur: enter(0.95), sfx: true },
-      { key: 'vert', anim: profile.vert, delay: at(0.46), enter_dur: enter(0.90), sfx: false },
-      { key: 's2', anim: profile.s2, delay: at(0.76), enter_dur: enter(1.12), sfx: true },
+      { key: 'bgnum', anim: profile.bgnum, delay: at(0.0), enter_dur: enter(0.44), sfx: false },
+      { key: 's1', anim: profile.s1, delay: at(0.18), enter_dur: enter(0.42), sfx: true },
+      { key: 'vert', anim: profile.vert, delay: at(0.50), enter_dur: enter(0.40), sfx: false },
+      { key: 's2', anim: profile.s2, delay: at(0.78), enter_dur: enter(0.46), sfx: true },
     ];
   }
   if (beat.layout === 'vertical_edge_split') {
     return [
-      { key: 'left', anim: profile.left, delay: at(0.0), enter_dur: enter(1.02), sfx: true },
-      { key: 'cur', anim: profile.cur, delay: at(0.38), enter_dur: enter(1.15), sfx: true },
-      { key: 'sub', anim: profile.sub, delay: at(0.78), enter_dur: enter(0.95), sfx: false },
+      { key: 'left', anim: profile.left, delay: at(0.0), enter_dur: enter(0.44), sfx: true },
+      { key: 'cur', anim: profile.cur, delay: at(0.35), enter_dur: enter(0.50), sfx: true },
+      { key: 'sub', anim: profile.sub, delay: at(0.75), enter_dur: enter(0.42), sfx: false },
     ];
   }
   if (beat.layout === 'surround_scatter') {
     return [
-      { key: 'wm', anim: profile.wm, delay: at(0.0), enter_dur: enter(1.10), sfx: false },
-      { key: 'tilt', anim: profile.tilt, delay: at(0.12), enter_dur: enter(0.88), sfx: true },
-      { key: 'stat', anim: profile.stat, delay: at(0.45), enter_dur: enter(0.96), sfx: true },
-      { key: 'vert', anim: profile.vert, delay: at(0.65), enter_dur: enter(0.88), sfx: false },
-      { key: 'lower', anim: profile.lower, delay: at(0.86), enter_dur: enter(0.98), sfx: true },
+      { key: 'wm', anim: profile.wm, delay: at(0.0), enter_dur: enter(0.45), sfx: false },
+      { key: 'tilt', anim: profile.tilt, delay: at(0.16), enter_dur: enter(0.40), sfx: true },
+      { key: 'stat', anim: profile.stat, delay: at(0.44), enter_dur: enter(0.42), sfx: true },
+      { key: 'vert', anim: profile.vert, delay: at(0.66), enter_dur: enter(0.40), sfx: false },
+      { key: 'lower', anim: profile.lower, delay: at(0.88), enter_dur: enter(0.44), sfx: true },
     ];
   }
   return [];

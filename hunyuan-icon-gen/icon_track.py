@@ -31,8 +31,8 @@ import uuid
 from typing import Any, Callable
 
 from plan_icons import (
-    DEFAULT_SCALE, DEFAULT_TAIL_GUARD_S, SAFE_CORNERS, TOKENS, TRACK_DEFAULTS, US_PER_SECOND,
-    _compute_free_windows_us, _format_us, _number, _seconds, _timed_ranges, _to_us, _usable_seconds,
+    DEFAULT_MIN_GAP_S, DEFAULT_SCALE, DEFAULT_TAIL_GUARD_S, SAFE_CORNERS, TOKENS, TRACK_DEFAULTS, US_PER_SECOND,
+    _compute_free_windows_us, _format_us, _max_fittable, _number, _seconds, _timed_ranges, _to_us, _usable_seconds,
     check_avoid_ranges, compute_density_bounds,
     read_plan_json, validate_placements, validated_concept_id,
     EXCLUDED_RUNTIME_TOP_DIRS as EXCLUDED_RUNTIME_TOP_DIRS,
@@ -603,7 +603,9 @@ def inject_icon_track(
         pacing = placements.get("pacing_summary", {})
         if not isinstance(pacing, dict):
             raise ValueError("pacing_summary 必须是对象")
-        min_gap = _seconds(pacing.get("min_gap_s", 6), "min_gap_s")
+        min_gap = _seconds(pacing.get("min_gap_s", DEFAULT_MIN_GAP_S), "min_gap_s")
+        if min_gap < 0:
+            raise ValueError("min_gap_s 必须大于等于 0")
         tail_guard = _seconds(pacing.get("tail_guard_s", DEFAULT_TAIL_GUARD_S), "pacing_summary.tail_guard_s")
         if tail_guard < 0:
             raise ValueError("pacing_summary.tail_guard_s 必须大于等于 0")
@@ -645,7 +647,7 @@ def inject_icon_track(
             windows_us = _compute_free_windows_us(
                 _to_us(duration), avoid + draft_visual_ranges, tail_guard_us=_to_us(tail_guard),
             )
-            _, max_count = compute_density_bounds(_usable_seconds(windows_us))
+            _, max_count = compute_density_bounds(_usable_seconds(windows_us), _max_fittable(windows_us, _to_us(min_gap)))
         if "max_recommended" in pacing:
             reported_max = _int_value(pacing["max_recommended"], "pacing_summary.max_recommended")
             if reported_max < 0:
