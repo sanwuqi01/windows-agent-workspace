@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Iterable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 from dataclasses import dataclass
 from decimal import Decimal
@@ -25,6 +25,8 @@ import re
 import shutil
 import sys
 import tempfile
+from threading import Event
+import time
 import unicodedata
 import urllib.error
 import urllib.request
@@ -142,6 +144,7 @@ def _call_cloudbase_http(
     size: str = "1024x1024",
     seed: int | None = None,
     timeout: int = 180,
+    retry_delay: float = 0.5,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "prompt": prompt,
@@ -161,13 +164,17 @@ def _call_cloudbase_http(
             "User-Agent": "hunyuan-icon-gen/2.1",
         },
     )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        with exc:
-            err_text = exc.read().decode("utf-8", errors="replace")[:300]
-        raise ValueError(f"CloudBase HTTP 生图失败（HTTP {exc.code}）：{err_text}") from exc
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            with exc:
+                if attempt == 2 or not (exc.code == 429 or 500 <= exc.code < 600):
+                    err_text = exc.read().decode("utf-8", errors="replace")[:300]
+                    raise ValueError(f"CloudBase HTTP 生图失败（HTTP {exc.code}）：{err_text}") from exc
+            time.sleep(retry_delay * 3 ** attempt)
     if not isinstance(payload, dict) or payload.get("ok") is False or payload.get("error"):
         raise ValueError(f"CloudBase 生图返回异常：{payload}")
     if not payload.get("tempFileURL"):
@@ -334,6 +341,32 @@ def _materialize_alpha_icon(
     return asset.local, response
 
 
+def _run_icon_jobs(fn, jobs, workers: int, **kwargs):
+    """Stop queued work on the first failure and return successful results in input order."""
+    failed = Event()
+
+    def run(args):
+        # A worker may dequeue another job before the caller can cancel the queue.
+        if failed.is_set():
+            return
+        try:
+            return fn(*args, **kwargs)
+        except BaseException:
+            failed.set()
+            raise
+
+    with ThreadPoolExecutor(max_workers=min(workers, len(jobs))) as pool:
+        try:
+            futures = [pool.submit(run, args) for args in jobs]
+            completed, _ = wait(futures, return_when=FIRST_EXCEPTION)
+            for future in completed:
+                future.result()
+            return [future.result() for future in futures]
+        except BaseException:
+            pool.shutdown(wait=True, cancel_futures=True)
+            raise
+
+
 def _publish_icon_assets(
     assets: list[IconAsset], cache_dir: Path,
     get_http_config: Callable[[], tuple[str, str]] | None,
@@ -368,12 +401,11 @@ def _publish_icon_assets(
                 resolved_getter = lambda _cfg=cfg: _cfg
 
             if workers > 1 and len(uncached_jobs) > 1:
-                with ThreadPoolExecutor(max_workers=min(workers, len(uncached_jobs))) as pool:
-                    futures = [
-                        pool.submit(_stage_alpha_icon, asset, item_stage, resolved_getter)
-                        for asset, item_stage in uncached_jobs
-                    ]
-                    staged_results = [fut.result() for fut in futures]
+                staged_results = _run_icon_jobs(
+                    _stage_alpha_icon,
+                    [(asset, item_stage, resolved_getter) for asset, item_stage in uncached_jobs],
+                    workers,
+                )
             else:
                 staged_results = [
                     _stage_alpha_icon(asset, item_stage, resolved_getter)
@@ -451,12 +483,10 @@ def generate_icons_via_http(
         resolved_getter = lambda _cfg=cfg: _cfg
 
     if workers > 1 and len(unique_assets) > 1:
-        with ThreadPoolExecutor(max_workers=min(workers, len(unique_assets))) as pool:
-            futures = [
-                pool.submit(_materialize_alpha_icon, asset, resolved_getter, timeout=timeout)
-                for asset in unique_assets
-            ]
-            materialized = {asset.local: fut.result() for asset, fut in zip(unique_assets, futures)}
+        generated = _run_icon_jobs(
+            _materialize_alpha_icon, [(asset, resolved_getter) for asset in unique_assets], workers, timeout=timeout,
+        )
+        materialized = {asset.local: result for asset, result in zip(unique_assets, generated)}
     else:
         materialized = {
             asset.local: _materialize_alpha_icon(asset, resolved_getter, timeout=timeout)

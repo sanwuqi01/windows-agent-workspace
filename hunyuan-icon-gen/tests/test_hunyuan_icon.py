@@ -11,7 +11,7 @@ import struct
 from threading import Barrier, Event
 import unittest
 import zlib
-from unittest.mock import patch
+from unittest.mock import call, patch
 from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -123,6 +123,81 @@ def brief(duration=30, *items):
 
 
 class HunyuanIconTests(unittest.TestCase):
+    def test_cloudbase_429_retries_successfully(self):
+        limited = HTTPError(ENDPOINT, 429, "Too Many Requests", None, BytesIO(b"rate limited"))
+        payload = {"ok": True, "tempFileURL": IMAGE_URL}
+        with (patch.object(icon_track.urllib.request, "urlopen", side_effect=[
+            limited, BytesIO(json.dumps(payload).encode("utf-8")),
+        ]) as request, patch.object(icon_track.time, "sleep") as delay):
+            result = icon_track._call_cloudbase_http(
+                endpoint=ENDPOINT, token=TEST_TOKEN, prompt="测试", concept_id="test",
+            )
+        self.assertEqual(result, payload)
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(request.call_args_list[0], request.call_args_list[1])
+        self.assertTrue(limited.fp.closed)
+        delay.assert_called_once_with(0.5)
+
+    def test_cloudbase_stops_after_two_retries_and_reports_final_http_error(self):
+        for codes in ((429, 429, 429), (429, 500, 503)):
+            with self.subTest(codes=codes):
+                errors = [HTTPError(ENDPOINT, code, "Failed", None, BytesIO(b"try again")) for code in codes]
+                with (patch.object(icon_track.urllib.request, "urlopen", side_effect=errors) as request,
+                      patch.object(icon_track.time, "sleep") as delay):
+                    with self.assertRaisesRegex(ValueError, f"HTTP {codes[-1]}.*try again"):
+                        icon_track._call_cloudbase_http(
+                            endpoint=ENDPOINT, token=TEST_TOKEN, prompt="测试", concept_id="test",
+                        )
+                self.assertEqual(request.call_count, 3)
+                self.assertEqual(delay.call_args_list, [call(0.5), call(1.5)])
+                self.assertTrue(all(error.fp.closed for error in errors))
+
+    def test_icon_pools_skip_queued_generation_after_a_later_job_fails(self):
+        class SignalingExecutor(icon_track.ThreadPoolExecutor):
+            def shutdown(self, wait=True, *, cancel_futures=False):
+                if cancel_futures:
+                    cancelling.set()
+                super().shutdown(wait=wait, cancel_futures=cancel_futures)
+
+        items = [
+            {"concept_id": concept, "prompt": "公共提示词", "start_s": start * 3, "duration_s": 1.5}
+            for start, concept in enumerate(("first", "fail", "queued1", "queued2"), 1)
+        ]
+        # A slow first item must stay in flight until the later failure shuts down the queue.
+        for inject in (False, True):
+            with self.subTest(inject=inject), tempfile.TemporaryDirectory() as folder:
+                cancelling, first_started = Event(), Event()
+                root = Path(folder)
+                cache = root / "cache"
+                draft = new_draft(root / "draft_content.json", 15_000_000)
+                original = draft.read_bytes()
+
+                def stage(asset, staging, _config, **_kwargs):
+                    if asset.concept == "first":
+                        first_started.set()
+                        self.assertTrue(cancelling.wait(5))
+                        alpha = staging / "alpha.png"
+                        alpha.write_bytes(png_bytes())
+                        return alpha, {}
+                    self.assertEqual(asset.concept, "fail")
+                    self.assertTrue(first_started.wait(5))
+                    raise ValueError("staging failed")
+
+                with (patch.object(icon_track, "ThreadPoolExecutor", SignalingExecutor),
+                      patch.object(icon_track, "_stage_alpha_icon", side_effect=stage) as jobs):
+                    with self.assertRaisesRegex(ValueError, "staging failed"):
+                        if inject:
+                            icon_track.inject_icon_track(
+                                draft, {"items": items}, cache_dir=cache, http_config=(ENDPOINT, TEST_TOKEN), workers=2,
+                            )
+                        else:
+                            icon_track.generate_icons_via_http(
+                                {"icons": items}, cache_dir=cache, endpoint=ENDPOINT, token=TEST_TOKEN, workers=2,
+                            )
+                self.assertEqual(jobs.call_count, 2)
+                self.assertFalse(any(path.is_dir() for path in cache.iterdir()))
+                self.assertEqual(draft.read_bytes(), original)
+
     def test_four_workers_deduplicate_generation_and_keep_injection_order(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

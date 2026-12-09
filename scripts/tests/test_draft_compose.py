@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import io
 from itertools import count
@@ -264,6 +264,15 @@ class DraftComposeTests(unittest.TestCase):
         clips = Path(r"F:\path\clips.json")
         self.assertEqual(_parse_layer_spec(r"F:\path\clips.json:10000:AI空镜"), (clips, 10000, "AI空镜"))
         self.assertEqual(_parse_layer_spec(r"F:\path\clips.json:11000"), (clips, 11000, "空镜"))
+
+    def test_compose_help_names_layers_that_must_precede_kinetic(self):
+        stdout = io.StringIO()
+        with redirect_stdout(stdout), self.assertRaises(SystemExit) as exit_result:
+            main(["compose", "--help"])
+        self.assertEqual(exit_result.exception.code, 0)
+        help_text = " ".join(stdout.getvalue().split())
+        for label in ("namebar (11200)", "hunyuan-icon-gen (11500)", "12000", "scripts/pipeline_compose.py"):
+            self.assertIn(label, help_text)
 
     def test_compose_stable_layer_order_matches_serial_overlays(self):
         layers = [
@@ -635,6 +644,29 @@ class DraftComposeTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "复制失败"):
                 pack_draft(self.draft_path, self.root / "failed")
         self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_pack_draft_cli_one_copy_worker_copies_serially(self):
+        self.draft["materials"]["audios"][0]["id"] = "voice_audio"
+        self.draft["tracks"].append({"type": "audio", "segments": [{"material_id": "voice_audio"}]})
+        self.write_draft()
+        out = self.root / "serial"
+        with patch("draft_compose.ThreadPoolExecutor") as pool:
+            result = self.run_cli("pack-draft", self.draft_path, "--out-dir", out, "--copy-workers", 1)
+            pool.assert_not_called()
+        self.assertEqual(sum(result["files_by_category"].values()), 2)
+        self.assertTrue(verify_draft(out / self.draft_path.name)["ok"])
+
+    def test_pack_draft_rejects_copy_workers_below_one_before_writing(self):
+        out = self.root / "invalid"
+        for workers in (0, -1):
+            with self.subTest(workers=workers):
+                error = io.StringIO()
+                with redirect_stderr(error):
+                    self.assertEqual(main([
+                        "pack-draft", str(self.draft_path), "--out-dir", str(out), "--copy-workers", str(workers),
+                    ]), 1)
+                self.assertIn("copy_workers 必须 >= 1", error.getvalue())
+        self.assertEqual(set(self.root.iterdir()), {self.source})
 
     def test_pack_draft_removes_output_if_final_verification_fails(self):
         out = self.root / "rejected"

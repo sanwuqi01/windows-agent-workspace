@@ -163,6 +163,8 @@ def _build_transcode_cmd(
         "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2",
         "-c:v", encoder,
     ]
+    if encoder == "h264_nvenc":
+        cmd.extend(["-rc", "vbr", "-cq", "21", "-b:v", "0"])
     if preset:
         mapped = NVENC_PRESET_MAP.get(preset, preset) if encoder == "h264_nvenc" else preset
         cmd.extend(["-preset", mapped])
@@ -178,7 +180,7 @@ def transcode(
     *,
     known_sha256: str | None = None,
     video_encoder: str = "libx264",
-    preset: str | None = "veryfast",
+    preset: str | None = None,
 ) -> bool:
     receipt = target.with_name(target.name + ".sha256.json")
     source_sha = known_sha256 or digest(path)
@@ -197,27 +199,23 @@ def transcode(
         temp = Path(stream.name)
     try:
         encoders = ("h264_nvenc", "libx264") if video_encoder == "auto" else (video_encoder,)
-        last_exc: subprocess.CalledProcessError | None = None
         for idx, enc in enumerate(encoders):
             try:
                 subprocess.run(
                     _build_transcode_cmd(ffmpeg, path, temp, encoder=enc, preset=preset),
                     check=True, capture_output=True, text=True,
                 )
-                last_exc = None
                 break
-            except subprocess.CalledProcessError as exc:
-                last_exc = exc
+            except subprocess.CalledProcessError:
                 temp.unlink(missing_ok=True)
                 if idx + 1 >= len(encoders):
                     raise
-        if last_exc is not None:
-            raise last_exc
         if dimensions(temp, ffprobe) != (1080, 1920):
             raise ValueError(f"transcode dimensions incorrect: {path}")
         output_sha = digest(temp)
         os.replace(temp, target)
         receipt.write_text(json.dumps({"source_sha256": source_sha, "output_sha256": output_sha}) + "\n", encoding="utf-8")
+        print(f"batch_intake: transcoded {target} (encoder={enc})", file=sys.stderr)
     finally:
         temp.unlink(missing_ok=True)
     return True
@@ -234,7 +232,7 @@ def intake(
     *,
     workers: int = 1,
     video_encoder: str = "libx264",
-    preset: str | None = "veryfast",
+    preset: str | None = None,
 ) -> dict:
     if workers < 1:
         raise ValueError(f"workers must be >= 1: {workers}")
@@ -334,7 +332,7 @@ def main(argv: list[str] | None = None) -> int:
     p_intake.add_argument("--ffmpeg", default="ffmpeg")
     p_intake.add_argument("--workers", type=int, default=1, help="parallel ffprobe/transcode workers (default: 1)")
     p_intake.add_argument("--video-encoder", choices=("libx264", "h264_nvenc", "auto"), default="libx264")
-    p_intake.add_argument("--preset", default="veryfast", help="video encoder preset (default: veryfast)")
+    p_intake.add_argument("--preset", default=None, help="video encoder preset (defaults to the encoder's own preset)")
     args = parser.parse_args(argv)
     try:
         if args.command == "locate":

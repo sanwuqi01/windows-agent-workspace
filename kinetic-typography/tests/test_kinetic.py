@@ -1,6 +1,9 @@
 """Unit tests for Pure Kinetic Typography schema and Jianying native track builder."""
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -8,6 +11,72 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import schema
 import jianying_tracks
+
+
+class KineticRendererTests(unittest.TestCase):
+    def setUp(self):
+        self.node = shutil.which("node")
+        if self.node is None:
+            self.skipTest("Node.js is required for renderer tests")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.out = self.root / "out"
+        self.module = Path(__file__).resolve().parents[1]
+        example = self.module / "examples" / "lidanzhu_v3_multidir.json"
+        self.plan = json.loads(example.read_text(encoding="utf-8"))
+        self.plan["fps"] = 1
+        self.plan["beats"] = self.plan["beats"][:3]
+        for beat in self.plan["beats"]:
+            beat["duration_s"] = 1
+
+    def run_renderer(self, *flags, fail=False):
+        plan_file = self.root / "plan.json"
+        plan_file.write_text(json.dumps(self.plan), encoding="utf-8")
+        report = self.root / "runtime.json"
+        stub = Path(__file__).resolve().with_name("mock_render_runtime.mjs")
+        result = subprocess.run([
+            self.node, "--import", stub.as_uri(), str(self.module / "render_kinetic.mjs"),
+            str(plan_file), str(self.out), "--per-beat", "--preview", *flags,
+        ], env={
+            **os.environ, "CHROME_BIN": self.node, "KINETIC_FONT_HEAVY": str(stub), "KINETIC_FONT_LIGHT": str(stub),
+            "TEST_KINETIC_REPORT": str(report), "TEST_KINETIC_FAIL": str(int(fail)),
+        }, capture_output=True, text=True, encoding="utf-8", timeout=15)
+        return result, json.loads(report.read_text(encoding="utf-8"))
+
+    def test_duplicate_beat_outputs_fail_before_launch(self):
+        self.plan["beats"][1] = self.plan["beats"][0].copy()
+        result, runtime = self.run_renderer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Duplicate beat output path", result.stderr)
+        self.assertEqual(runtime["browsers"], [])
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_default_workers_use_private_ephemeral_ports_and_fast_png(self):
+        result, runtime = self.run_renderer()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(runtime["browsers"]), 2)
+        self.assertCountEqual(runtime["fetches"], [47200, 47201])
+        self.assertTrue(all(browser["closed"] for browser in runtime["browsers"]))
+        self.assertEqual(runtime["screenshots"], [
+            {"format": "png", "omitBackground": True, "optimizeForSpeed": True},
+        ] * 3)
+        manifest_file = self.out / "kinetic_manifest.json"
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+        self.assertEqual([clip["id"] for clip in manifest["clips"]], [beat["id"] for beat in self.plan["beats"]])
+        files = {manifest_file}
+        for clip in manifest["clips"]:
+            files.update((Path(clip["path"]), Path(clip["keyframe_png"])))
+        self.assertEqual(set(self.out.iterdir()), files)
+
+    def test_failed_beat_cancels_in_flight_peer_and_cleans_before_returning(self):
+        result, runtime = self.run_renderer("--workers", "2", fail=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("simulated encoder failure", result.stderr)
+        self.assertEqual(len(runtime["browsers"]), 2)
+        self.assertTrue(all(browser["closed"] for browser in runtime["browsers"]))
+        self.assertCountEqual(runtime["encoders"], [{"code": 1, "signal": None}, {"code": None, "signal": "SIGKILL"}])
+        self.assertEqual(list(self.out.iterdir()), [])
 
 
 class KineticSchemaTests(unittest.TestCase):

@@ -1,8 +1,11 @@
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 import hashlib
+from io import StringIO
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 from threading import Barrier, Event
 import unittest
@@ -67,6 +70,49 @@ class BatchIntakeTests(unittest.TestCase):
             digest.assert_called_once_with(target)
         self.assertEqual(target.read_bytes(), payload)
         self.assertFalse(target.samefile(source))
+
+    def test_nvenc_command_uses_constant_quality_vbr_and_maps_veryfast(self):
+        command = module._build_transcode_cmd(
+            "ffmpeg", Path("wide.mov"), Path("vertical.mp4"), encoder="h264_nvenc", preset="veryfast",
+        )
+        rc = command.index("-rc")
+        self.assertEqual(command[rc:rc + 6], ["-rc", "vbr", "-cq", "21", "-b:v", "0"])
+        self.assertEqual(command[command.index("-preset") + 1], "p3")
+
+    def test_transcode_command_omits_unset_preset(self):
+        for encoder in ("libx264", "h264_nvenc"):
+            with self.subTest(encoder=encoder):
+                command = module._build_transcode_cmd(
+                    "ffmpeg", Path("wide.mov"), Path("vertical.mp4"), encoder=encoder, preset=None,
+                )
+                self.assertNotIn("-preset", command)
+
+    def test_intake_cli_uses_encoder_default_preset_and_passes_explicit_value(self):
+        args = ["intake", "--source", str(self.source), "--work-dir", str(self.work)]
+        with patch.object(module, "intake", return_value={}) as intake, redirect_stdout(StringIO()):
+            self.assertEqual(module.main(args), 0)
+            self.assertIsNone(intake.call_args.kwargs["preset"])
+            self.assertEqual(module.main(args + ["--preset", "veryfast"]), 0)
+            self.assertEqual(intake.call_args.kwargs["preset"], "veryfast")
+
+    def test_auto_transcode_logs_successful_encoder_only_for_new_output(self):
+        source = self.source / "wide.mov"
+        source.write_bytes(b"wide")
+        target = self.work / "vertical.mp4"
+
+        def encode(args, **_kwargs):
+            if "h264_nvenc" in args:
+                raise subprocess.CalledProcessError(1, args)
+            Path(args[-1]).write_bytes(b"vertical")
+
+        log = StringIO()
+        with (patch.object(module, "dimensions", return_value=(1080, 1920)),
+              patch.object(module.subprocess, "run", side_effect=encode) as run,
+              redirect_stderr(log)):
+            self.assertTrue(module.transcode(source, target, "probe", "encode", video_encoder="auto"))
+            self.assertTrue(module.transcode(source, target, "probe", "encode", video_encoder="auto"))
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(log.getvalue().splitlines(), [f"batch_intake: transcoded {target} (encoder=libx264)"])
 
     def test_transcode_reuses_known_sha256_and_verifies_written_media(self):
         source = self.source / "wide.mov"
@@ -191,6 +237,7 @@ class BatchIntakeTests(unittest.TestCase):
             encode = next(args for args in calls if args[0] == "encode")
             self.assertEqual(encode[encode.index("-c:v") + 1], "libx264")
             self.assertEqual(encode[encode.index("-c:a") + 1], "copy")
+            self.assertNotIn("-preset", encode)
             module.intake(self.source, self.work, self.root / "transcoded", False, None, "probe", "encode")
             self.assertEqual(sum(args[0] == "encode" for args in calls), 1)
         Path(result["transcoded"][0]).write_bytes(b"tampered")

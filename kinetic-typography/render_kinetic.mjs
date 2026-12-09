@@ -15,6 +15,7 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 const WIDTH = 1080;
@@ -98,7 +99,6 @@ function findFfmpegBinary() {
   return findFirst(candidates) || 'ffmpeg';
 }
 
-const BROWSER_BIN = findBrowserBinary();
 const FFMPEG_BIN = findFfmpegBinary();
 
 const plan = JSON.parse(fs.readFileSync(planPath, 'utf8').replace(/^\uFEFF/, ''));
@@ -505,28 +505,44 @@ ${beatsHtml}
 </html>`;
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function getWsUrl(port) {
+async function getWsUrl(userDataDir, signal) {
+  const portFile = path.join(userDataDir, 'DevToolsActivePort');
   for (let i = 0; i < 60; i++) {
+    signal.throwIfAborted();
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/json/list`);
-      const list = await res.json();
-      const page = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-      if (page) return page.webSocketDebuggerUrl;
+      const port = fs.readFileSync(portFile, 'utf8').split('\n', 1)[0].trim();
+      if (/^\d+$/.test(port) && Number(port) > 0 && Number(port) <= 65535) {
+        const address = `127.0.0.1:${port}`;
+        const res = await fetch(`http://${address}/json/list`, {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(500)]),
+        });
+        const list = await res.json();
+        const page = list.find((t) => t.type === 'page' &&
+          t.webSocketDebuggerUrl?.startsWith(`ws://${address}/devtools/page/`));
+        if (page) return page.webSocketDebuggerUrl;
+      }
     } catch {}
-    await sleep(150);
+    await sleep(150, undefined, { signal });
   }
-  throw new Error(`Browser CDP failed to start on port ${port}`);
+  throw new Error(`Browser CDP failed to start for ${userDataDir}`);
 }
 
 class CDPClient {
-  constructor(wsUrl) {
+  constructor(wsUrl, signal) {
     this.ws = new WebSocket(wsUrl);
+    this.signal = signal;
     this.id = 0;
     this.pending = new Map();
     this.ready = new Promise((resolve, reject) => {
-      this.ws.addEventListener('open', resolve);
-      this.ws.addEventListener('error', reject);
+      const fail = (error) => {
+        reject(error);
+        for (const request of this.pending.values()) request.reject(error);
+        this.pending.clear();
+      };
+      this.ws.addEventListener('open', resolve, { once: true });
+      this.ws.addEventListener('error', () => fail(new Error('Browser CDP connection failed')));
+      this.ws.addEventListener('close', () => fail(new Error('Browser CDP connection closed')));
+      signal.addEventListener('abort', () => fail(signal.reason), { once: true });
     });
     this.ws.addEventListener('message', (ev) => {
       const msg = JSON.parse(ev.data);
@@ -538,37 +554,50 @@ class CDPClient {
       }
     });
   }
-  async send(method, params = {}) {
+  async send(method, params = {}, requestSignal) {
+    this.signal.throwIfAborted();
     await this.ready;
+    this.signal.throwIfAborted();
+    requestSignal?.throwIfAborted();
+    if (this.ws.readyState !== WebSocket.OPEN) throw new Error('Browser CDP connection closed');
     const id = ++this.id;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
+    const abortRequest = () => {
+      this.pending.get(id)?.reject(requestSignal.reason);
+    };
+    requestSignal?.addEventListener('abort', abortRequest, { once: true });
+    try {
+      return await new Promise((resolve, reject) => {
+        this.pending.set(id, { resolve, reject });
+        this.ws.send(JSON.stringify({ id, method, params }));
+      });
+    } finally {
+      requestSignal?.removeEventListener('abort', abortRequest);
+      this.pending.delete(id);
+    }
+  }
+  requestBrowserClose() {
+    if (this.ws.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify({ id: ++this.id, method: 'Browser.close' }));
+    return true;
   }
   close() { this.ws.close(); }
 }
 
-async function safeRmDir(dirPath) {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      fs.rmSync(dirPath, { recursive: true, force: true });
-      return;
-    } catch {
-      await sleep(250);
-    }
-  }
-  // Ignore residual Windows Edge lock on temp profile rather than failing a successful render
+async function removeTempDir(dirPath) {
+  await fs.promises.rm(dirPath, { recursive: true, force: true, maxRetries: 8, retryDelay: 125 });
 }
 
-async function renderClip(cdp, beatsWithSchedule, durationS, outMovPath, kfPngPath, tag = 'full') {
-  const safeTag = String(tag).replace(/[^a-zA-Z0-9_-]/g, '_');
-  const htmlFile = path.join(resolvedOut, `_render_tmp_${safeTag}.html`);
-  fs.writeFileSync(htmlFile, buildHtml(beatsWithSchedule), 'utf8');
+async function renderClip(cdp, signal, beatsWithSchedule, durationS, outMovPath, kfPngPath) {
+  signal.throwIfAborted();
+  const staging = fs.mkdtempSync(path.join(resolvedOut, '_render_tmp_'));
+  const htmlFile = path.join(staging, 'render.html');
+  const stagedClip = path.join(staging, `clip${path.extname(outMovPath)}`);
+  const stagedPreview = path.join(staging, 'preview.png');
 
   try {
+    fs.writeFileSync(htmlFile, buildHtml(beatsWithSchedule), 'utf8');
     await cdp.send('Page.navigate', { url: pathToFileURL(htmlFile).href });
-    await sleep(350);
+    await sleep(350, undefined, { signal });
     await cdp.send('Runtime.evaluate', { expression: 'document.fonts.ready', awaitPromise: true });
     await cdp.send('Runtime.evaluate', { expression: 'window.__autoFit()' });
 
@@ -593,7 +622,7 @@ async function renderClip(cdp, beatsWithSchedule, durationS, outMovPath, kfPngPa
           '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '18', '-preset', 'veryfast',
           '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
           '-movflags', '+faststart',
-          outMovPath,
+          stagedClip,
         ]
       : proresMovMode
         ? [
@@ -602,19 +631,19 @@ async function renderClip(cdp, beatsWithSchedule, durationS, outMovPath, kfPngPa
             '-c:v', 'prores_ks', '-profile:v', '4444', '-vendor', 'apl0',
             '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16', '-qscale:v', '4',
             '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
-            outMovPath,
+            stagedClip,
           ]
         : [
             '-filter_complex', premulFilter,
             '-map', '[out]',
             '-c:v', 'png', '-compression_level', '1', '-pix_fmt', 'rgba',
             '-movflags', '+faststart',
-            outMovPath,
+            stagedClip,
           ];
     const proc = spawn(FFMPEG_BIN, [
       '-y', '-framerate', String(FPS), '-f', 'image2pipe', '-vcodec', 'png', '-i', 'pipe:0',
       ...outputArgs,
-    ], { stdio: ['pipe', 'ignore', 'pipe'] });
+    ], { stdio: ['pipe', 'ignore', 'pipe'], signal, killSignal: 'SIGKILL' });
     const pipe = new AbortController();
     let encoderError;
     let stderr = '';
@@ -642,15 +671,17 @@ async function renderClip(cdp, beatsWithSchedule, durationS, outMovPath, kfPngPa
         const evalRes = await cdp.send('Runtime.evaluate', {
           expression: `window.__setTimeAndKey(${t.toFixed(4)})`,
           returnByValue: true,
-        });
+        }, pipe.signal);
         const stateKey = evalRes?.result?.value ?? null;
         if (stateKey === null || stateKey !== prevStateKey || prevBuf === null) {
-          const res = await cdp.send('Page.captureScreenshot', { format: 'png', omitBackground: alphaMovMode });
+          const res = await cdp.send('Page.captureScreenshot', {
+            format: 'png', omitBackground: alphaMovMode, optimizeForSpeed: true,
+          }, pipe.signal);
           prevBuf = Buffer.from(res.data, 'base64');
           prevStateKey = stateKey;
         }
         if (kfPngPath && f === kfIndex) {
-          fs.writeFileSync(kfPngPath, prevBuf);
+          fs.writeFileSync(stagedPreview, prevBuf);
         }
         pipe.signal.throwIfAborted();
         if (!proc.stdin.write(prevBuf)) {
@@ -659,6 +690,7 @@ async function renderClip(cdp, beatsWithSchedule, durationS, outMovPath, kfPngPa
       }
       proc.stdin.end();
       const status = await closed;
+      signal.throwIfAborted();
       if (status !== 0 || encoderError) {
         throw new Error(`FFmpeg failed (${encoderError?.message ?? status})\n${stderr.trim()}`);
       }
@@ -669,29 +701,44 @@ async function renderClip(cdp, beatsWithSchedule, durationS, outMovPath, kfPngPa
         proc.kill('SIGKILL');
       }
       const status = await closed;
+      signal.throwIfAborted();
       if (pipeFailed) {
         throw new Error(`FFmpeg closed its input early (${encoderError?.message ?? status})\n${stderr.trim()}`, { cause: error });
       }
       throw error;
     }
+    fs.renameSync(stagedClip, outMovPath);
+    if (kfPngPath && fs.existsSync(stagedPreview)) fs.renameSync(stagedPreview, kfPngPath);
   } finally {
-    try { fs.rmSync(htmlFile, { force: true }); } catch {}
+    await removeTempDir(staging);
   }
 }
 
-async function withBrowserWorker(workerIdx, basePort, fn) {
-  const port = basePort + workerIdx * 7;
-  const userDataDir = path.join(resolvedOut, `_browser_profile_w${workerIdx}_${port}`);
-  fs.mkdirSync(userDataDir, { recursive: true });
-  const browser = spawn(BROWSER_BIN, [
-    '--headless=new', '--disable-gpu', '--no-sandbox', '--hide-scrollbars',
-    `--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`,
-    `--window-size=${WIDTH},${HEIGHT}`, 'about:blank',
-  ], { stdio: 'ignore' });
+async function withBrowserWorker(workerIdx, batch, fn) {
+  batch.signal.throwIfAborted();
+  const binary = findBrowserBinary();
+  const userDataDir = fs.mkdtempSync(path.join(resolvedOut, `_browser_profile_w${workerIdx}_`));
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([batch.signal, lifetime.signal]);
+  let browser;
+  let closed;
   let cdp = null;
   try {
-    const wsUrl = await getWsUrl(port);
-    cdp = new CDPClient(wsUrl);
+    browser = spawn(binary, [
+      '--headless=new', '--disable-gpu', '--no-sandbox', '--hide-scrollbars',
+      '--remote-debugging-port=0', `--user-data-dir=${userDataDir}`,
+      `--window-size=${WIDTH},${HEIGHT}`, 'about:blank',
+    ], { stdio: 'ignore' });
+    browser.on('error', error => lifetime.abort(error));
+    closed = new Promise(resolve => {
+      browser.once('close', (code, reason) => {
+        lifetime.abort(new Error(`Browser exited (${code ?? reason})`));
+        resolve();
+      });
+    });
+    const wsUrl = await getWsUrl(userDataDir, signal);
+    signal.throwIfAborted();
+    cdp = new CDPClient(wsUrl, signal);
     await cdp.send('Page.enable');
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false,
@@ -699,20 +746,28 @@ async function withBrowserWorker(workerIdx, basePort, fn) {
     await cdp.send('Emulation.setDefaultBackgroundColorOverride', {
       color: { r: 0, g: 0, b: 0, a: alphaMovMode ? 0 : 1 },
     });
-    return await fn(cdp);
+    return await fn(cdp, signal);
+  } catch (error) {
+    const failure = signal.aborted ? signal.reason : error;
+    batch.abort(failure);
+    throw failure;
   } finally {
-    if (cdp) {
-      try { cdp.close(); } catch {}
+    try {
+      // Let Chromium close its own subprocesses before force-stopping this worker's PID.
+      if (cdp?.requestBrowserClose()) await Promise.race([closed, sleep(750, undefined, { ref: false })]);
+    } finally {
+      try {
+        cdp?.close();
+      } finally {
+        if (browser?.pid && browser.exitCode === null && browser.signalCode === null) browser.kill('SIGKILL');
+        await closed;
+        await removeTempDir(userDataDir);
+      }
     }
-    try { browser.kill('SIGKILL'); } catch {}
-    await sleep(300);
-    await safeRmDir(userDataDir);
   }
 }
 
 async function main() {
-  const basePort = 9300 + Math.floor(Math.random() * 200);
-
   const layoutCounts = {};
   const enrichedBeats = plan.beats.map((beat, idx) => {
     const count = layoutCounts[beat.layout] || 0;
@@ -726,24 +781,33 @@ async function main() {
   });
 
   const ext = alphaMovMode ? '.mov' : '.mp4';
+  const batch = new AbortController();
   if (perBeat) {
-    const defaultWorkers = Math.min(4, Math.max(1, os.cpus().length));
+    const outputKeys = new Set();
+    const clipPaths = enrichedBeats.map(beat => {
+      const clipPath = path.join(resolvedOut, `${beat.id}_${beat.layout}${ext}`);
+      const key = ['win32', 'darwin'].includes(process.platform) ? clipPath.normalize('NFC').toLowerCase() : clipPath;
+      if (outputKeys.has(key)) throw new Error(`Duplicate beat output path: ${clipPath}`);
+      outputKeys.add(key);
+      return clipPath;
+    });
+    const defaultWorkers = Math.min(2, os.cpus().length);
     const workerCount = Math.min(enrichedBeats.length, requestedWorkers ?? defaultWorkers);
     let nextIdx = 0;
     const clipSlots = new Array(enrichedBeats.length);
     const sfxSlots = new Array(enrichedBeats.length);
 
-    const workers = await Promise.allSettled(
+    await Promise.allSettled(
       Array.from({ length: workerCount }, (_, workerIdx) =>
-        withBrowserWorker(workerIdx, basePort, async (cdp) => {
-          while (true) {
+        withBrowserWorker(workerIdx, batch, async (cdp, signal) => {
+          while (!signal.aborted) {
             const idx = nextIdx++;
             if (idx >= enrichedBeats.length) break;
             const beat = enrichedBeats[idx];
             const localBeat = { ...beat, start_s: 0.0 };
-            const clipPath = path.join(resolvedOut, `${beat.id}_${beat.layout}${ext}`);
-            const kfPath = wantPreview ? path.join(resolvedOut, `${beat.id}_${beat.layout}_kf.png`) : null;
-            await renderClip(cdp, [localBeat], beat.duration_s, clipPath, kfPath, `${beat.id}_${idx}`);
+            const clipPath = clipPaths[idx];
+            const kfPath = wantPreview ? clipPath.slice(0, -ext.length) + '_kf.png' : null;
+            await renderClip(cdp, signal, [localBeat], beat.duration_s, clipPath, kfPath);
 
             const segAnims = {};
             const beatSfx = [];
@@ -772,13 +836,12 @@ async function main() {
             };
           }
         }).catch(error => {
-          nextIdx = enrichedBeats.length;
+          batch.abort(error);
           throw error;
         }),
       ),
     );
-    const failure = workers.find(worker => worker.status === 'rejected');
-    if (failure) throw failure.reason;
+    batch.signal.throwIfAborted();
 
     const clips = clipSlots;
     const sfxEvents = sfxSlots.flat();
@@ -805,8 +868,8 @@ async function main() {
       resolvedOut,
       blackMp4Mode ? 'kinetic_screen_h264.mp4' : proresMovMode ? 'kinetic_alpha_prores4444.mov' : 'kinetic_alpha_png.mov',
     );
-    await withBrowserWorker(0, basePort, async (cdp) => {
-      await renderClip(cdp, enrichedBeats, durationS, outFile, null, 'full');
+    await withBrowserWorker(0, batch, async (cdp, signal) => {
+      await renderClip(cdp, signal, enrichedBeats, durationS, outFile, null);
     });
     console.log('KINETIC_OK', outFile);
   }

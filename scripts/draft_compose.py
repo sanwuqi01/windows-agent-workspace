@@ -504,7 +504,11 @@ def compose_overlays(
     out: str | Path,
     skip_process_check: bool = False,
 ) -> dict:
-    """Apply multiple overlay tracks in-memory in ascending render_index order with a single disk copy."""
+    """按层序一次合并连续回填的轨道。
+
+    若后续还要回填 namebar (11200) 或 hunyuan-icon-gen (11500)，切勿在本次混入
+    纯文字排版 (12000)。完整多轨合轨请使用 scripts/pipeline_compose.py。
+    """
     if not layers:
         raise ValueError("layers 必须是非空列表")
     for _, render_index, _ in layers:
@@ -761,7 +765,8 @@ def _pack_media(draft: dict, source_dir: Path) -> tuple[list, dict[Path, str]]:
 
 
 def _stage_packed_draft(draft: dict, source_dir: Path, staged: Path, out: Path,
-                        rows: list, categories: dict[Path, str], *, sync_draft_info: bool = True) -> dict:
+                        rows: list, categories: dict[Path, str], *,
+                        sync_draft_info: bool = True, copy_workers: int = 4) -> dict:
     files_by_category = dict.fromkeys(sorted({
         _VOICE_CATEGORY, _OVERLAY_CATEGORY, *_VIDEO_CATEGORIES.values(), _AUDIO_CATEGORY, _OTHER_CATEGORY,
     }), 0)
@@ -784,8 +789,8 @@ def _stage_packed_draft(draft: dict, source_dir: Path, staged: Path, out: Path,
         destinations[source] = destination.relative_to(staged)
         copy_jobs.append((source, destination, category))
 
-    if len(copy_jobs) > 1:
-        with ThreadPoolExecutor(max_workers=min(4, len(copy_jobs))) as pool:
+    if copy_workers > 1 and len(copy_jobs) > 1:
+        with ThreadPoolExecutor(max_workers=min(copy_workers, len(copy_jobs))) as pool:
             futures = [pool.submit(shutil.copyfile, src_f, dst_f) for src_f, dst_f, _ in copy_jobs]
             for fut in futures:
                 fut.result()
@@ -825,8 +830,10 @@ def _stage_packed_draft(draft: dict, source_dir: Path, staged: Path, out: Path,
 
 def pack_draft(draft_path: str | Path, out_dir: str | Path, *,
                clean_subtitles: bool = True, repair_editable: bool = True,
-               sync_draft_info: bool = True, skip_process_check: bool = False) -> dict:
+               sync_draft_info: bool = True, skip_process_check: bool = False, copy_workers: int = 4) -> dict:
     """Publish a verified draft with one local copy of each referenced media file."""
+    if copy_workers < 1:
+        raise ValueError("copy_workers 必须 >= 1")
     assert_jianying_closed(skip_process_check)
     src = Path(draft_path).resolve()
     requested = Path(out_dir)
@@ -844,7 +851,9 @@ def pack_draft(draft_path: str | Path, out_dir: str | Path, *,
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".draft-pack-", dir=out.parent) as staging:
         staged = Path(staging) / "draft"
-        package = _stage_packed_draft(draft, src.parent, staged, out, rows, categories, sync_draft_info=sync_draft_info)
+        package = _stage_packed_draft(
+            draft, src.parent, staged, out, rows, categories, sync_draft_info=sync_draft_info, copy_workers=copy_workers,
+        )
         if out.exists() or out.is_symlink():
             raise ValueError("输出目录已存在")
         staged.rename(out)
@@ -955,7 +964,12 @@ def main(argv: list[str] | None = None) -> int:
     ov.add_argument("--track-name", default="空镜", help="空镜轨名称（默认：空镜）。自定义名称同样写入空镜来源标记。")
     ov.add_argument("--render-index", type=int, help="指定视频层序。生产 AI 空镜用 10000，省略时取现有视频层最高值加一。")
     ov.add_argument("--skip-process-check", action="store_true")
-    comp = sub.add_parser("compose", description="在内存中一次性按层序叠加多条视频轨，避免重复 copytree 和重复解析草稿。")
+    comp = sub.add_parser(
+        "compose",
+        description="在内存中一次性按层序叠加连续回填的多条视频轨，避免重复复制和解析草稿。",
+        epilog="若后续还要回填 namebar (11200) 或 hunyuan-icon-gen (11500)，切勿在本次混入"
+               "纯文字排版 (12000)。完整多轨合轨请使用 scripts/pipeline_compose.py。",
+    )
     comp.add_argument("--draft", required=True)
     comp.add_argument("--out", required=True)
     comp.add_argument("--layer", action="append", required=True,
@@ -970,6 +984,7 @@ def main(argv: list[str] | None = None) -> int:
     pack = sub.add_parser("pack-draft", description="将引用的素材分类复制到独立的剪映工程目录。")
     pack.add_argument("draft")
     pack.add_argument("--out-dir", required=True)
+    pack.add_argument("--copy-workers", type=int, default=4, help="素材复制并发数（至少为 1，默认 4；机械硬盘可设为 1）")
     pack.add_argument("--skip-process-check", action="store_true", help="打包到外部暂存目录时跳过剪映进程检测")
     for flag, help_text in (
         ("clean-subtitles", "清理字幕逗号"),
@@ -1004,7 +1019,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "pack-draft":
             result = pack_draft(args.draft, args.out_dir, clean_subtitles=args.clean_subtitles,
                                 repair_editable=args.repair_editable, sync_draft_info=args.sync_draft_info,
-                                skip_process_check=args.skip_process_check)
+                                skip_process_check=args.skip_process_check, copy_workers=args.copy_workers)
         else:
             result = update_ledger(args.batch_dir, args.subject, args.episode, args.dst,
                                    [item for group in args.set for item in group], args.add_shot, args.reviewer)

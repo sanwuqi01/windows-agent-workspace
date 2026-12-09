@@ -73,14 +73,14 @@
 - **改动点**：
   1. `copy_verified(source, target)`：改为单次读取 `source`，在 1MB 分块拷贝循环中**同步 `hashlib.sha256().update(chunk)`** 计算源哈希，拷贝完成后再读取 `target` 计算目标哈希校验一致。源盘读取次数从 2 次降为 1 次（保留目标落盘回读验证，100% 满足红线 #1）。
   2. `transcode(path, ..., known_sha256=None)`：接收 `intake()` 已算好的 `row["sha256"]`，跳过重复 `digest(path)`（消除第 4 次整文件读取）。
-  3. `intake()`：新增 `--workers`（默认 `1` 保持向后兼容，生产推荐 `--workers 3`）并行执行 `ffprobe` 维度探测与转码；新增 `--video-encoder`（默认 `libx264`，支持 `h264_nvenc` / `auto`）与 `--preset`（默认 `veryfast`）。
+  3. `intake()`：通过 `--workers`（默认 `1`）并行探测尺寸和转码。默认用 `libx264` 自带预设，可显式指定 `--preset`；`h264_nvenc` 使用 `-rc vbr -cq 21 -b:v 0`，显式传入 `veryfast` 时映射为 `p3`。`auto` 先试 NVENC，失败回退到 `libx264`。每次新转码成功后记录实际编码器，SHA-256 回执保留原有字段。
 - **验收标准**：`cd scripts && python3 -m unittest tests/test_batch_intake.py` 全部通过（含流式哈希等价性测试）。
 
 #### Task W1-4：`hunyuan-icon-gen` 并发生成/下载/去背 + 消除重复 PNG 校验（预期 **6×–10×**）
 - **目标文件**：`hunyuan-icon-gen/icon_track.py`、`hunyuan-icon-gen/remove_bg.py`、`hunyuan-icon-gen/cli.py`、`hunyuan-icon-gen/tests/test_hunyuan_icon.py`
 - **改动点**：
   1. `remove_bg.py`：使用 `functools.lru_cache` 缓存 `find_ffmpeg()`。
-  2. `icon_track.py`：在 `_commit_injection()` 和 `generate_icons_via_http()` 中，当待处理图标数 > 1 且 `workers > 1` 时，使用 `concurrent.futures.ThreadPoolExecutor(max_workers=workers)`（默认 `workers=4`，CLI 支持 `--workers`）并发执行 `_stage_alpha_icon` / `_materialize_alpha_icon`（HTTP 生图 + 下载 + FFmpeg 去背）。
+  2. `icon_track.py`：回填草稿与独立生图公用图标并发处理。首个失败出现后取消未开始任务，并等待已开始任务收尾。CloudBase HTTP 429 或 5xx 最多重试两次，间隔为 0.5 秒和 1.5 秒。
   3. 严格按原始 `assets` 索引顺序收集结果并串行写入 `draft_content.json` 与 `shared_cache`，确保草稿轨道/素材顺序 100% 确定性（红线 #5）。
   4. 消除刚由 `key_icon_to_transparent_png()` 校验过的 PNG 在 `_materialize_alpha_icon()` / `generate_icons_via_http()` 中的重复全量 `zlib.decompress` 校验（单次校验即可，缓存命中路径仍保留校验）。
 - **验收标准**：`cd hunyuan-icon-gen && python3 -m unittest discover -s tests` 全部通过（含并发保序与异常传播测试）。
@@ -90,17 +90,17 @@
 - **改动点**：
   1. `assert_jianying_closed()`：Windows 下改用 `tasklist /FI "IMAGENAME eq JianyingPro.exe" /FO CSV /NH` 替代全量进程枚举（同时保留原有测试 mock 兼容性）。
   2. 重构内部校验函数 `_verify_draft_data(draft, raw_bytes, base_dir)`：让 `overlay()`、`_write_verified_draft()`、`pack_draft()` 共享已读入的内存 `dict` 与 `raw_bytes`，避免单次命令内 3–4 次重复 `read_bytes + json.loads + is_file`；并在 `verify_draft()` 中按 `kind` 预建 ID 集合 + 缓存已检查文件路径的 `is_file()` 结果。
-  3. `pack_draft()`：先串行计算好所有目标文件名映射（保证重名消歧 100% 确定性），再用 `ThreadPoolExecutor(max_workers=4)` 并行执行 `shutil.copyfile`；取消无意义的中间相对路径落盘后全量重读，改为内存校验 + 最终落盘后一次完整 `verify_draft`。
-  4. 新增 `compose` 子命令：支持一次传入多个 `--layer clips.json:render_index[:track_name]`，按 `render_index` 从底到顶在内存中一次性完成全部叠加，仅执行 1 次 `tasklist`、1 次读盘、1 次 `copytree`/落盘、1 次终检（消除 Step 6 的 3× `copytree` 与 13× JSON 解析）。
+  3. `pack_draft()`：先串行确定素材文件名，再按 `--copy-workers` 并行复制（默认 4，机械硬盘可设为 1）。内存校验暂存草稿，落盘后执行一次完整 `verify_draft`。
+  4. `compose` 按 `render_index` 从底到顶合并本次连续回填的轨道，支持多次传入 `--layer clips.json:render_index[:track_name]`。若后续还要回填 `namebar`（11200）或 `hunyuan-icon-gen`（11500），切勿提前混入纯文字排版（12000）。完整多轨合轨使用 `scripts/pipeline_compose.py`。
 - **验收标准**：`cd scripts && python3 -m unittest tests/test_draft_compose.py` 全部通过（含 `compose` 多层合轨与串行 `overlay` 结果等价性测试）。
 
 #### Task W1-6：`kinetic-typography/render_kinetic.mjs` 静帧去重 + 快速无损 PNG + 多 Beat 并发（预期 **6×–15×**）
 - **目标文件**：`kinetic-typography/render_kinetic.mjs`
 - **改动点**：
   1. **静态保持帧去重**：在注入的页面脚本中暴露 `window.__getFrameStateKey(t)`（精确反映当前帧的所有动画相位/缓动值，当处于完全静止的 hold 区间且无连续动画时返回同一 key）。`renderClip` 检测到 `stateKey === prevStateKey` 时跳过 `Page.captureScreenshot`，直接复用上一帧 `Buffer`（或硬链/复用帧文件），减少 **50%–75%** 的 Chromium 截屏与 PNG 编码开销，画面 **100% 像素零差异**。
-  2. **快速无损 PNG 编码**：QuickTime PNG MOV 模式增加 `-compression_level 1`（数学上 100% 无损等价，编码提速 ~2×）。
-  3. **多 Beat 并发**：`--per-beat` 模式新增 `--workers N`（默认 `Math.min(4, os.cpus().length)`，可设为 `1` 回退串行），使用多 Tab / 多 Worker 并发渲染不同 Beat（每个 Beat 写独立 `_frames_tmp_<id>` 目录，零写入冲突），最后按原始 Beat 顺序汇总 `kinetic_manifest.json`。
-- **验收标准**：`cd kinetic-typography && python3 -m unittest discover -s tests` 全部通过 + `node --check render_kinetic.mjs` 通过 + Windows 实机对比 `--workers 1` 与 `--workers 4` 的 PNG 帧像素差为 0。
+  2. **快速无损 PNG 编码**：CDP 截屏启用 `optimizeForSpeed: true`，QuickTime PNG MOV 使用 `-compression_level 1`。
+  3. **多 Beat 并发**：`--per-beat` 默认 `Math.min(2, os.cpus().length)` 个 worker，可用 `--workers N` 覆盖。启动前检查输出路径唯一，每个浏览器从独立 profile 的 `DevToolsActivePort` 读取系统分配端口。失败时取消整批并等待全部 worker 清理浏览器和临时文件，成功后按原始 Beat 顺序写入 `kinetic_manifest.json`。
+- **验收标准**：`cd kinetic-typography && python3 -m unittest discover -s tests` 全部通过，`node --check render_kinetic.mjs` 通过。Win11 实机对照启用快速截屏前后的 PNG 解码像素，以及 `--workers 1` 与默认并发的帧像素，要求差值为 0。
 
 #### Task W1-7：`namebar/namebar.py` 快速无损 PNG + 字体缓存（预期 **2×–4×**）
 - **目标文件**：`namebar/namebar.py`
@@ -134,22 +134,26 @@
 3. **Step 6 单进程统一编排器 (`scripts/pipeline_compose.py`)**：
    - 把 `overlay(10000)` + `overlay(11000)` + `namebar inject(11200)` + `hunyuan-icon-gen inject(11500)` + `overlay(12000)` + `kinetic-sfx` + `repair-editable` + `clean-subtitles` + `pack-draft` 合并为单次进程启动、单次 JSON 读写，整个 Step 6 压到 **<2s**。
 
+#### Wave 3.3 内容哈希跨次渲染缓存（最高优先级的复跑提速目标）
+
+Opus 5.5 建议为 `kinetic-typography`、`chapter-progress-bar` 和 `namebar` 建立跨次缓存。按 `sha(参数 + tokens + 字体 + 渲染器版本)` 计算 SHA-256，参数含时码、尺寸、帧率和编码配置，字体按实际文件字节计入。匹配且校验通过时复用上次生成的媒体与清单，任一输入变化或缓存文件损坏时重渲染。验收覆盖三模块的命中与失效、冷渲染和复用结果的一致性及复跑耗时。
+
 ---
 
 ## 4. 对抗评审结论、避坑红线与执行状态追踪
 
 > **评审说明**：已由独立高阶架构评审模型逐行核对 `AGENTS.md` 五条红线、全量单元测试与 Windows 生产约束。以下为最终结论与已落地状态（分支 `perf/wave1-speedup`，备份分支 `backup/pre-perf-opt-20261209`）。
 
-### 4.1 Wave 1 实施状态（全部通过评审并已落地验证）
+### 4.1 Wave 1 实施状态
 
 | 任务 | 评审结论 | 实施状态 | 验证与实测结果 |
 |---|---|---|---|
 | **W1-1** `chapter-progress-bar` | ✅ 通过（加护栏） | **已完成** | `72/72` 单元测试通过；3 分钟（5400 帧）光栅化实测 `0.835s → 0.162s`（**5.15×**，100% 字节相等）+ `-preset veryfast` + 单次 `BarRenderer` 初始化 |
 | **W1-2** `cut-workbench-dashboard` | ✅ 通过（加护栏） | **已完成** | `3/3` 测试通过；`statSync(..., { bigint: true })` 校验 `mtimeNs/ctimeNs/ino/size`，拒绝跨请求缓存 `null`；25×200KB 草稿实测 `7.6ms → 0.36ms`（**20.9×**，生产多 MB 草稿可达 **50×–150×**） |
-| **W1-3** `scripts/batch_intake.py` | ✅ 通过（加护栏） | **已完成** | `109/109` `scripts/tests` 通过；单次读源流式 SHA-256（保留落盘后目标校验）+ 复用 `row["sha256"]` + `--workers` 并发 + `--video-encoder libx264\|h264_nvenc\|auto`（含 NVENC 预设映射与自动回退） |
-| **W1-4** `hunyuan-icon-gen` | ✅ 通过（加护栏） | **已完成** | `59/59` 测试通过；`--workers N` 并发生成/下载/去背（按 `asset.local` 去重防竞态、主线程保序写草稿，默认 `1` 保测试兼容、生产传 `--workers 4`）+ 环境变量感知 `find_ffmpeg` 缓存 |
-| **W1-5** `scripts/draft_compose.py` | ✅ 通过（加护栏） | **已完成** | `109/109` 测试通过；过滤 `tasklist /FI "IMAGENAME eq JianyingPro.exe"` + 内存共享 `_verify_draft_data` + `pack-draft` 并发拷贝（4 线程保序命名）+ 新增 `compose --layer`（右向 `rsplit` 兼容 Windows `F:\` 盘符） |
-| **W1-6** `kinetic-typography/render_kinetic.mjs` | ✅ 通过（加护栏） | **已完成** | `node --check` + `7/7` 测试通过；`__setTimeAndKey` 精确 DOM 状态去重（完美保留 `typewriter_cursor` 光标闪烁帧！）+ PNG MOV `-compression_level 1` + 异步 FFmpeg + `--workers N` 多进程并发 |
+| **W1-3** `scripts/batch_intake.py`（NVENC） | 已修复 Opus 5.5 指出的问题 | **已生成·待验收** | 单元测试通过，覆盖 NVENC 码率参数、预设映射及默认行为、`auto` 回退、编码器日志和两字段 SHA-256 回执。Win11 NVENC 实机画质和速度待验收。 |
+| **W1-4** `hunyuan-icon-gen` | ✅ 通过（加护栏） | **已完成** | 单元测试通过，覆盖并发去重与保序、并发失败后的排队任务取消，以及 HTTP 429/5xx 重试和超限报错。 |
+| **W1-5** `scripts/draft_compose.py` | ✅ 通过（加护栏） | **已完成** | 单元测试通过；`pack-draft --copy-workers` 支持串行及并行复制，`compose --help` 提示回填层序，连续轨道合轨继续通过分步对照。 |
+| **W1-6** `kinetic-typography/render_kinetic.mjs` | 已修复 Opus 5.5 指出的问题 | **已生成·待验收** | 单元测试和 `node --check` 通过，覆盖输出冲突、独立 CDP 端口、快速 PNG 和并发失败清理。Win11 实机像素对照待验收。 |
 | **W1-7** `namebar/namebar.py` | ✅ 通过（加护栏） | **已完成** | `32/32` 测试通过；无损 PNG `compress_level=1` |
 
 ### 4.2 评审否决 / 延后项（Codex 禁止踩坑清单）
@@ -173,10 +177,12 @@
 | 任务 | 状态 | 验证结果 |
 |---|---|---|
 | **Wave 1 专项回归** | 已补齐 | 逐帧 RGB 字节一致、MP4 字节帧长度拦截、看板缓存与失效、流式哈希与落盘回读、并发转码和图标保序去重、Windows 盘符解析及多层合轨等价。 |
-| **Codex-W3-1 第一步** | 已实现，待 Win 11 实机验收 | FFmpeg 从 stdin 接收 PNG，静帧复用 Buffer，保留预览 PNG。macOS 用固定截图输入对照旧实现，PNG MOV、ProRes MOV、H.264 MP4 各 18 帧的解码哈希与时间戳一致，预览 PNG 字节一致。模拟编码器提前退出通过，`node --check` 通过。 |
-| **Codex-W3-2** | 已实现，待 Win 11 实机验收 | 单进程按 `10000→11000→11200→11500→12000→sfx→repair→clean→pack` 执行。打包和非打包草稿均通过分步 CLI 对照，核对轨序、素材引用、编辑字段、字幕和 `verify-draft`，并测试视觉避让、单次进程检查、单次源草稿读取、模块隔离和原子发布。 |
+| **Codex-W3-1 第一步** | **已生成·待验收** | 单元测试通过。FFmpeg 从 stdin 接收 PNG，静帧复用 Buffer，保留预览 PNG。上轮 macOS 用固定截图输入对照旧实现，PNG MOV、ProRes MOV、H.264 MP4 各 18 帧的解码哈希与时间戳一致，预览 PNG 字节一致。Win11 实机渲染待验收。 |
+| **Codex-W3-2** | **已生成·待验收** | 单元测试通过。单进程按 `10000→11000→11200→11500→12000→sfx→repair→clean→pack` 执行。打包和非打包草稿均通过分步 CLI 对照，核对轨序、素材引用、编辑字段、字幕和 `verify-draft`，并测试视觉避让、单次进程检查、单次源草稿读取、模块隔离和原子发布。Win11 剪映播放与听审待验收。 |
 
-指定的 7 套测试共 304 项通过，0 失败。各套为 `scripts` 121、`chapter-progress-bar` 75、`hunyuan-icon-gen` 60、`kinetic-sfx` 3、`kinetic-typography` 7、`namebar` 32、看板 6。本地 Chromium 的 CDP 未能启动，渲染对照使用固定截图和真实 FFmpeg。剪映实机播放和听审待验收。
+上一轮交接记录为 7 套共 304 项测试通过。渲染对照在 macOS 使用固定截图和真实 FFmpeg。
+
+Opus 5.5 修订后，指定的 7 套测试共 317 项通过，0 失败。各套为 `scripts` 128、`chapter-progress-bar` 75、`hunyuan-icon-gen` 63、`kinetic-sfx` 3、`kinetic-typography` 10、`namebar` 32、看板 6。`node --check` 与 `git diff --check` 通过。
 
 Windows Step 6 示例。三份 clips 清单沿用 `overlay --clips` 的数组格式，包含 `path`、`start_sec`、`duration_sec`，相对素材路径以各自清单目录为准。
 
