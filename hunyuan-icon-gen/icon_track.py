@@ -31,8 +31,9 @@ import uuid
 from typing import Any, Callable
 
 from plan_icons import (
-    DEFAULT_SCALE, SAFE_CORNERS, TOKENS, TRACK_DEFAULTS, US_PER_SECOND,
-    _covered_seconds, _format_us, _number, _seconds, _timed_ranges, check_avoid_ranges, compute_density_bounds,
+    DEFAULT_SCALE, DEFAULT_TAIL_GUARD_S, SAFE_CORNERS, TOKENS, TRACK_DEFAULTS, US_PER_SECOND,
+    _compute_free_windows_us, _format_us, _number, _seconds, _timed_ranges, _to_us, _usable_seconds,
+    check_avoid_ranges, compute_density_bounds,
     read_plan_json, validate_placements, validated_concept_id,
     EXCLUDED_RUNTIME_TOP_DIRS as EXCLUDED_RUNTIME_TOP_DIRS,
     assert_external_path as _assert_outside_repo,
@@ -596,28 +597,21 @@ def inject_icon_track(
     tracks, materials, preexisting_dangling = _prune_managed_tracks(draft)
     removed_managed_tracks = len(tracks) != len(original_tracks)
     duration = _draft_duration_s(draft, strict=strict, required=strict and bool(items)) if items or strict else None
-    min_gap, max_count = Decimal(0), 8
+    min_gap, max_count = Decimal(0), None
     avoid = []
     if strict:
         pacing = placements.get("pacing_summary", {})
         if not isinstance(pacing, dict):
             raise ValueError("pacing_summary 必须是对象")
         min_gap = _seconds(pacing.get("min_gap_s", 6), "min_gap_s")
+        tail_guard = _seconds(pacing.get("tail_guard_s", DEFAULT_TAIL_GUARD_S), "pacing_summary.tail_guard_s")
+        if tail_guard < 0:
+            raise ValueError("pacing_summary.tail_guard_s 必须大于等于 0")
         if "avoid_ranges" in placements:
             avoid = [
                 (start, end, "空镜/全屏避让")
                 for start, end, _ in _timed_ranges(placements["avoid_ranges"], "全屏避让")
             ]
-        if duration is not None:
-            available = duration - _covered_seconds(avoid, duration)
-            _, max_count = compute_density_bounds(available)
-        if "max_recommended" in pacing:
-            reported_max = _int_value(pacing["max_recommended"], "pacing_summary.max_recommended")
-            if reported_max < 0:
-                raise ValueError("pacing_summary.max_recommended 必须大于等于 0")
-            if reported_max > max_count:
-                raise ValueError(f"pacing_summary.max_recommended {reported_max} 超过推荐上限 {max_count}")
-            max_count = reported_max
         if "duration_s" in pacing:
             declared = _seconds(pacing["duration_s"], "pacing_summary.duration_s")
             if declared < 0:
@@ -645,6 +639,20 @@ def inject_icon_track(
                 start, length = timerange.get("start"), timerange.get("duration")
                 if type(start) is int and type(length) is int and start >= 0 and length > 0:
                     draft_visual_ranges.append((start, start + length, track_name))
+
+    if strict:
+        if duration is not None:
+            windows_us = _compute_free_windows_us(
+                _to_us(duration), avoid + draft_visual_ranges, tail_guard_us=_to_us(tail_guard),
+            )
+            _, max_count = compute_density_bounds(_usable_seconds(windows_us))
+        if "max_recommended" in pacing:
+            reported_max = _int_value(pacing["max_recommended"], "pacing_summary.max_recommended")
+            if reported_max < 0:
+                raise ValueError("pacing_summary.max_recommended 必须大于等于 0")
+            if max_count is not None and reported_max > max_count:
+                raise ValueError(f"pacing_summary.max_recommended {reported_max} 超过推荐上限 {max_count}")
+            max_count = reported_max
 
     valid = validate_placements(items, duration_s=duration, min_gap_s=min_gap, max_count=max_count, strict=strict)
     prepared = []

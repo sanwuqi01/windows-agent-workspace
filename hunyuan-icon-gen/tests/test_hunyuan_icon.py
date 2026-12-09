@@ -263,7 +263,8 @@ class IconCompileTests(unittest.TestCase):
         self.assertEqual(result["model"], "hy-image-v3.5-preview")
         self.assertEqual(result["pacing_summary"], {
             "duration_s": 72, "avoid_total_s": 24, "available_s": 48,
-            "min_recommended": 2, "max_recommended": 4, "actual_count": 3,
+            "usable_s": 48, "free_window_count": 2, "tail_guard_s": 1.5,
+            "min_recommended": 3, "max_recommended": 6, "actual_count": 3,
             "min_gap_s": 6, "density_status": "within_range",
         })
         first, second, third = result["items"]
@@ -277,38 +278,47 @@ class IconCompileTests(unittest.TestCase):
         self.assertEqual((third["corner"], third["scale"]), ("mid_left", 0.31))
         self.assertEqual(result["warnings"], [])
 
-    def test_density_intervals_and_caps(self):
-        for duration, expected in ((0, (0, 2)), (19.9, (0, 2)), (20, (2, 3)),
-                                   (30, (2, 3)), (48, (2, 4)), (50, (2, 5)),
-                                   (72, (4, 6)), (500, (6, 8))):
-            with self.subTest(duration=duration):
-                pacing = plan_icons.compile_icon_brief(brief(duration))["pacing_summary"]
-                self.assertEqual((pacing["min_recommended"], pacing["max_recommended"]), expected)
+    def test_density_bounds_use_effective_seconds(self):
+        for usable, expected in (("0", (0, 2)), ("14.999999", (0, 2)), ("15", (2, 3)),
+                                 ("30", (2, 4)), ("48", (3, 6)), ("72.6", (4, 10)),
+                                 ("130", (8, 17)), ("500", (31, 63))):
+            with self.subTest(usable=usable):
+                self.assertEqual(plan_icons.compute_density_bounds(Decimal(usable)), expected)
+        self.assertEqual(plan_icons.compute_density_bounds(Decimal(0), max_fittable=0), (0, 2))
         avoid = [{"start_s": -2, "end_s": 35}]
         result = plan_icons.compile_icon_brief(brief(), avoid_ranges=avoid)
         self.assertEqual(result["pacing_summary"]["available_s"], 0)
+        self.assertEqual(result["pacing_summary"]["usable_s"], 0)
         self.assertEqual(result["pacing_summary"]["avoid_total_s"], 30)
 
-        with self.assertRaisesRegex(ValueError, "推荐上限 2"):
-            plan_icons.compile_icon_brief(brief(19, *(proposal(str(i), i * 6) for i in range(3))))
-        eight = [proposal(str(i), i * 10) for i in range(8)]
-        self.assertEqual(len(plan_icons.compile_icon_brief(brief(120, *eight))["items"]), 8)
-        with self.assertRaisesRegex(ValueError, "硬顶 8"):
-            plan_icons.compile_icon_brief(brief(500, *eight, proposal("ninth", 80)))
-
-    def test_density_thresholds_use_decimal_available_time(self):
-        for duration, avoided, expected in ((32.3, 12.3, (20, 2, 3)), (64.4, 16.4, (48, 2, 4))):
-            with self.subTest(duration=duration):
+    def test_density_thresholds_use_exact_sum_of_microsecond_windows(self):
+        for end, expected in (("16.5", (48, 3, 6)), ("16.499999", (48.000001, 3, 7))):
+            with self.subTest(end=end):
                 pacing = plan_icons.compile_icon_brief(
-                    brief(duration), avoid_ranges=[{"start_s": 0, "end_s": avoided}],
+                    brief(54.7), avoid_ranges=[{"start_s": 11.3, "end_s": Decimal(end)}],
                 )["pacing_summary"]
                 self.assertEqual(
-                    (pacing["available_s"], pacing["min_recommended"], pacing["max_recommended"]), expected,
+                    (pacing["usable_s"], pacing["min_recommended"], pacing["max_recommended"]), expected,
                 )
-        data = brief(56, *(proposal(str(i), i * 9.5) for i in range(4)))
-        self.assertEqual(len(plan_icons.compile_icon_brief(data)["items"]), 4)
-        with self.assertRaisesRegex(ValueError, "推荐上限 3"):
-            plan_icons.compile_icon_brief(data, avoid_ranges=[{"start_s": 32, "end_s": 56}])
+
+    def test_five_episode_quota_accepts_17_and_rejects_18(self):
+        avoid = [{"start_s": i * 70 + 26, "end_s": (i + 1) * 70} for i in range(5)]
+        items = [proposal(f"ep{episode}_{i}", episode * 70 + i * 7, 2.5)
+                 for episode, count in enumerate((4, 4, 4, 3, 3)) for i in range(count)]
+        result = plan_icons.compile_icon_brief(brief(350, *items[:17]), avoid_ranges=avoid, min_gap_s=4.5)
+        pacing = result["pacing_summary"]
+        self.assertEqual((pacing["usable_s"], pacing["min_recommended"], pacing["max_recommended"]), (130, 8, 17))
+        self.assertEqual(len(result["items"]), 17)
+        with self.assertRaisesRegex(ValueError, "实际 18 个，推荐上限 17"):
+            plan_icons.compile_icon_brief(brief(350, *items), avoid_ranges=avoid, min_gap_s=4.5)
+
+    def test_strict_minimum_accounts_for_cooldown_across_windows(self):
+        result = plan_icons.compile_icon_brief(
+            brief(22.5, proposal(start=0)), avoid_ranges=[{"start_s": 10, "end_s": 11}],
+            min_gap_s=19, strict_density=True,
+        )
+        pacing = result["pacing_summary"]
+        self.assertEqual((pacing["usable_s"], pacing["min_recommended"], pacing["max_recommended"]), (20, 1, 3))
 
     def test_low_density_warning_and_strict_rejection(self):
         data = brief(30, proposal())
@@ -360,7 +370,7 @@ class IconCompileTests(unittest.TestCase):
         self.assertEqual(clear["avoid_ranges"], [{"start_s": 4, "end_s": 10}])
         self.assertEqual(clear["free_windows"], [
             {"start_s": 0.0, "end_s": 4.0, "duration_s": 4.0},
-            {"start_s": 10.0, "end_s": 15.0, "duration_s": 5.0},
+            {"start_s": 10.0, "end_s": 13.5, "duration_s": 3.5},
         ])
 
     def test_cooldown_is_measured_from_previous_end(self):
@@ -427,6 +437,7 @@ class IconCompileTests(unittest.TestCase):
             ])
             compiled = read_json(output)
             self.assertEqual(compiled["pacing_summary"]["available_s"], 6.5)
+            self.assertEqual(compiled["pacing_summary"]["usable_s"], 0)
             self.assertEqual(compiled["avoid_ranges"], [
                 {"start_s": 2.0, "end_s": 7.0}, {"start_s": 9.0, "end_s": 9.5},
             ])
@@ -438,12 +449,44 @@ class IconCompileTests(unittest.TestCase):
                     "--avoid-ranges", str(avoid_b), "--kinetic-manifest", str(kinetic),
                 ])
             windows = json.loads(stdout.getvalue())
-            self.assertEqual(windows["free_windows"], [
+            self.assertEqual(windows["free_windows"], [])
+            self.assertEqual(windows["free_windows"], compiled["free_windows"])
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                cli.main([
+                    "free-windows", "--duration", "12", "--avoid-ranges", str(avoid_a),
+                    "--avoid-ranges", str(avoid_b), "--kinetic-manifest", str(kinetic), "--tail-guard", "0",
+                ])
+            self.assertEqual(json.loads(stdout.getvalue())["free_windows"], [
                 {"start_s": 9.5, "end_s": 12.0, "duration_s": 2.5},
             ])
-            self.assertEqual(plan_icons.compute_free_windows(
-                10_000_000, [(2_000_000, 7_500_000, "occupied")],
-            ), [{"start_s": 7.5, "end_s": 10.0, "duration_s": 2.5}])
+
+    def test_tail_guard_trims_windows_except_on_very_short_clips(self):
+        for duration, end, length in ((4_000_000, 4, 4), (4_000_001, 2.500001, 2.500001),
+                                      (12_000_000, 10.5, 10.5)):
+            with self.subTest(duration=duration):
+                self.assertEqual(plan_icons.compute_free_windows(duration, []), [
+                    {"start_s": 0, "end_s": end, "duration_s": length},
+                ])
+
+    def test_compile_warns_only_when_icon_ends_inside_the_tail_guard(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = write_json(Path(folder) / "brief.json", brief(12, proposal(start=8.4)))
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                cli.main(["compile", str(source), "-"])
+            compiled = json.loads(stdout.getvalue())
+            self.assertEqual(compiled["pacing_summary"]["usable_s"], 10.5)
+            self.assertEqual(compiled["warnings"], ["salmon_dha 结束于片尾最后 1.5s 内，建议提前至前序空档"])
+            self.assertEqual(plan_icons.compile_icon_brief(brief(12, proposal(start=7)))["warnings"], [])
+
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                cli.main(["compile", str(source), "-", "--tail-guard", "0"])
+            compiled = json.loads(stdout.getvalue())
+            self.assertEqual(compiled["pacing_summary"]["tail_guard_s"], 0)
+            self.assertEqual(compiled["pacing_summary"]["usable_s"], 12)
+            self.assertEqual(compiled["warnings"], [])
 
     def test_inject_fails_closed_on_existing_visual_tracks_and_ignores_nonvisual_tracks(self):
         for track_name in ("纯文字排版", "AI空镜", "医生人名条"):
@@ -661,7 +704,7 @@ class PlacementRegressionTests(unittest.TestCase):
                     data, kinetic_manifest={"clips": timed}, allow_kinetic_overlap=True,
                 )
                 self.assertRegex(with_kinetic["warnings"][-1], r"beat_1（1–2\.001s）同屏重叠")
-                without_items = plan_icons.compile_icon_brief(brief(21.0005), avoid_ranges=timed)
+                without_items = plan_icons.compile_icon_brief(brief(18.500999), avoid_ranges=timed)
                 self.assertEqual(without_items["avoid_ranges"], [{"start_s": 1, "end_s": 2.001}])
                 self.assertEqual(without_items["pacing_summary"]["avoid_total_s"], 1.001)
                 self.assertEqual(without_items["pacing_summary"]["max_recommended"], 2)
@@ -697,10 +740,11 @@ class PlacementRegressionTests(unittest.TestCase):
                 ([dict(item, concept_id="bad/name")], {}, "concept_id"),
                 ([dict(item, concept_id="a" * 65)], {}, "concept_id"),
                 ([item, dict(item, concept_id="SALMON_DHA", start_s=9)], {"min_gap_s": 0}, "重复 concept_id"),
-                ([dict(item, concept_id=str(i)) for i in range(9)], {}, "硬顶 8"),
+                ([dict(item, concept_id=str(i)) for i in range(9)], {}, "实际 9 个，推荐上限 2"),
                 ([item], {"max_recommended": 0}, "推荐上限 0"),
                 ([item], {"max_recommended": True}, "max_recommended"),
                 ([item], {"min_gap_s": False}, "min_gap_s"),
+                ([item], {"tail_guard_s": -1}, "tail_guard_s"),
                 ([item, dict(item, concept_id="second", start_s=8)], {}, "冷却间隔"),
                 ([dict(item, start_s=99)], {"duration_s": 100}, "越过片尾"),
                 ([dict(item, start_s=10, duration_s=2.5)], {}, "越过片尾"),
@@ -722,18 +766,18 @@ class PlacementRegressionTests(unittest.TestCase):
     def test_direct_v3_inject_recomputes_density_before_using_summary(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            draft = new_draft(root / "draft.json", 19_900_000)
-            three = [proposal(str(i), start, 2.5, prompt="测试图标") for i, start in enumerate((0, 8.5, 17))]
+            draft = root / "draft.json"
+            three = [proposal(str(i), start, 2.5, prompt="测试图标") for i, start in enumerate((0, 6, 12))]
             for duration, cases in (
-                (19_900_000, [
+                (16_400_000, [
                     (three, {}, "实际 3 个，推荐上限 2"),
-                    (three, {"pacing_summary": {"duration_s": 19.9, "max_recommended": 8}},
-                     r"max_recommended 8 超过推荐上限 2"),
+                    (three, {"pacing_summary": {"duration_s": 16.4, "max_recommended": 17}},
+                     r"max_recommended 17 超过推荐上限 2"),
                     (three[:1], {"pacing_summary": {"duration_s": 50, "max_recommended": 3}},
                      r"max_recommended 3 超过推荐上限 2"),
                 ]),
                 (30_000_000, [
-                    (three, {"avoid_ranges": [{"start_s": 19.5, "end_s": 35},
+                    (three, {"avoid_ranges": [{"start_s": 14.9, "end_s": 35},
                                               {"start_s": 22, "end_s": 28}]}, "实际 3 个，推荐上限 2"),
                 ]),
             ):
@@ -753,6 +797,78 @@ class PlacementRegressionTests(unittest.TestCase):
                     http.assert_not_called()
                 self.assertEqual(draft.read_bytes(), original)
                 self.assertFalse((root / "cache").exists())
+
+    def test_three_episode_quota_compiles_injects_and_verifies_ten_icons(self):
+        duration_us = 211_733_000
+        effective = [(i * 20_000_000, (i * 20 + 7) * 1_000_000) for i in range(9)]
+        effective.append((200_633_000, 210_233_000))
+        fragments = [((i * 20 + 10) * 1_000_000, (i * 20 + 12) * 1_000_000) for i in range(5)]
+        fragments.append((110_000_000, 111_633_000))
+        gaps = [(0, 0), *sorted(effective + fragments), (duration_us, duration_us)]
+        occupied = [(end, next_start) for (_, end), (next_start, _) in zip(gaps, gaps[1:]) if end < next_start]
+        avoid = [{"start_s": start / 1_000_000, "end_s": end / 1_000_000} for start, end in occupied]
+        items = [proposal(str(i), start / 1_000_000) for i, (start, _) in enumerate(effective)]
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            image = root / "icon.png"
+            image.write_bytes(png_bytes())
+            draft = new_draft(root / "draft.json", duration_us, source=image)
+            data = read_json(draft)
+            main = data["tracks"][0]
+            data["tracks"] = [
+                {**main, "name": f"主口播 {i}", "segments": [
+                    {**main["segments"][0], "target_timerange": {"start": start, "duration": end - start}},
+                ]}
+                for i, (start, end) in enumerate(((0, 70_000_000), (70_000_000, 140_000_000),
+                                                  (140_000_000, duration_us)), 1)
+            ]
+            data["tracks"].append({"name": "AI 空镜", "type": "video", "draft_compose_source": "overlay",
+                                   "segments": [{"material_id": "main", "target_timerange": {
+                                       "start": start, "duration": end - start,
+                                   }} for start, end in occupied]})
+            write_json(draft, data)
+
+            plan = plan_icons.compile_icon_brief(brief(211.733, *items), avoid_ranges=avoid, strict_density=True)
+            pacing = plan["pacing_summary"]
+            self.assertEqual((pacing["available_s"], pacing["usable_s"], pacing["free_window_count"]), (84.233, 72.6, 10))
+            self.assertEqual((pacing["min_recommended"], pacing["max_recommended"]), (4, 10))
+            self.assertEqual(plan["warnings"], [])
+            for item in plan["items"]:
+                item.update(source=str(image), already_transparent=True)
+            plan_file = write_json(root / "placements.json", plan)
+            self.assertEqual(cli.main(["inject", str(plan_file), "--draft", str(draft),
+                                       "--cache-dir", str(root / "cache")]), 0)
+            self.assertEqual(len(read_json(draft)["tracks"][-1]["segments"]), 10)
+            verified = verify_draft(draft)
+            self.assertTrue(verified["ok"], verified)
+            self.assertEqual(verified["duration_us"], duration_us)
+
+    def test_inject_uses_compiled_tail_guard_and_scanned_avoidance_for_quota(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            image = root / "icon.png"
+            image.write_bytes(png_bytes())
+            draft = new_draft(root / "draft.json", 19_400_000, source=image)
+            items = [proposal(str(i), start, 2.5) for i, start in enumerate((0, 6, 10.5))]
+            plan = plan_icons.compile_icon_brief(
+                brief(19.4, *items), avoid_ranges=[{"start_s": 13.3, "end_s": 16.3}],
+                min_gap_s=0, tail_guard_s=0,
+            )
+            for item in plan["items"]:
+                item.update(source=str(image), already_transparent=True)
+
+            data = read_json(draft)
+            data["tracks"].append({"name": "医生人名条", "type": "video", "segments": [{
+                "material_id": "main", "target_timerange": {"start": 15_900_000, "duration": 1_900_000},
+            }]})
+            write_json(draft, data)
+            cache = root / "cache"
+            with self.assertRaisesRegex(ValueError, "max_recommended 3 超过推荐上限 2"):
+                icon_track.inject_icon_track(draft, plan, cache_dir=cache)
+            self.assertFalse(cache.exists())
+            result = icon_track.inject_icon_track(draft, plan, cache_dir=cache, allow_draft_track_overlap=True)
+            self.assertEqual(result["count"], 3)
 
     def test_compile_and_inject_share_endpoints_and_verify_draft(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -890,8 +1006,8 @@ class PlacementRegressionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             source, output = root / "brief.json", root / "placements.json"
-            data = brief(20, *(proposal(str(i), i * 6, 2.5) for i in range(3)))
-            source.write_text(json.dumps(data).replace('"duration_s": 20', '"duration_s": 19.9999999999999999'),
+            data = brief(16.5, *(proposal(str(i), i * 6, 2.5) for i in range(3)))
+            source.write_text(json.dumps(data).replace('"duration_s": 16.5', '"duration_s": 16.4999994999999999'),
                               encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "推荐上限 2"):
                 cli.main(["compile", str(source), str(output), "--min-gap", "0"])

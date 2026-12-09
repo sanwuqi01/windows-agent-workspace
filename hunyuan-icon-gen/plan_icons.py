@@ -24,6 +24,8 @@ _OMITTED = object()
 US_PER_SECOND = 1_000_000
 MAX_SECONDS = 86_400
 MIN_ICON_US = 2_500_000
+DEFAULT_TAIL_GUARD_US = 1_500_000
+DEFAULT_TAIL_GUARD_S = Decimal(DEFAULT_TAIL_GUARD_US).scaleb(-6)
 TAIL_TOLERANCE_S = Decimal("0.05")
 MAX_SECONDS_PRECISION = 1000
 EXCLUDED_RUNTIME_TOP_DIRS = {
@@ -166,12 +168,10 @@ class Placement:
 
 def validate_placements(
     items: list, *, duration_s: Decimal | None, min_gap_s: Decimal,
-    max_count: int = 8, strict: bool = True,
+    max_count: int | None = None, strict: bool = True,
 ) -> list[Placement]:
     """Validate placement endpoints in the same units that Jianying writes."""
-    if strict and len(items) > 8:
-        raise ValueError(f"图标过密：实际 {len(items)} 个，超过硬顶 8 个")
-    if strict and len(items) > max_count:
+    if strict and max_count is not None and len(items) > max_count:
         raise ValueError(f"图标过密：实际 {len(items)} 个，推荐上限 {max_count} 个")
     if min_gap_s < 0:
         raise ValueError("min_gap_s 必须大于等于 0")
@@ -318,40 +318,74 @@ def _merge_ranges(
     return merged
 
 
-def compute_free_windows(
+def _compute_free_windows_us(
     duration_us: int,
     avoid_us: list[tuple[int, int, str]],
     min_window_us: int = MIN_ICON_US,
-) -> list[dict[str, float]]:
+    tail_guard_us: int = DEFAULT_TAIL_GUARD_US,
+) -> list[tuple[int, int]]:
     if type(duration_us) is not int or duration_us < 0:
         raise ValueError("duration_us 必须是非负整数")
     if type(min_window_us) is not int or min_window_us < 0:
         raise ValueError("min_window_us 必须是非负整数")
-    merged = _merge_ranges(avoid_us, duration_us)
+    if type(tail_guard_us) is not int or tail_guard_us < 0:
+        raise ValueError("tail_guard_us 必须是非负整数")
+    effective_end_us = duration_us
+    if duration_us > tail_guard_us + MIN_ICON_US:
+        effective_end_us -= tail_guard_us
+
     windows = []
     cursor = 0
-    for start, end, _ in merged:
+    for start, end, _ in _merge_ranges(avoid_us, effective_end_us):
         if start - cursor >= min_window_us:
-            windows.append({
-                "start_s": cursor / US_PER_SECOND,
-                "end_s": start / US_PER_SECOND,
-                "duration_s": (start - cursor) / US_PER_SECOND,
-            })
-        cursor = max(cursor, end)
-    if duration_us - cursor >= min_window_us:
-        windows.append({
-            "start_s": cursor / US_PER_SECOND,
-            "end_s": duration_us / US_PER_SECOND,
-            "duration_s": (duration_us - cursor) / US_PER_SECOND,
-        })
+            windows.append((cursor, start))
+        cursor = end
+    if effective_end_us - cursor >= min_window_us:
+        windows.append((cursor, effective_end_us))
     return windows
 
 
-def compute_density_bounds(available_s: Decimal) -> tuple[int, int]:
-    if available_s < 20:
+def _serialize_free_windows(windows_us: list[tuple[int, int]]) -> list[dict[str, float]]:
+    return [
+        {"start_s": start / US_PER_SECOND, "end_s": end / US_PER_SECOND,
+         "duration_s": (end - start) / US_PER_SECOND}
+        for start, end in windows_us
+    ]
+
+
+def compute_free_windows(
+    duration_us: int,
+    avoid_us: list[tuple[int, int, str]],
+    min_window_us: int = MIN_ICON_US,
+    tail_guard_us: int = DEFAULT_TAIL_GUARD_US,
+) -> list[dict[str, float]]:
+    return _serialize_free_windows(_compute_free_windows_us(duration_us, avoid_us, min_window_us, tail_guard_us))
+
+
+def _usable_seconds(windows_us: list[tuple[int, int]]) -> Decimal:
+    return Decimal(sum(end - start for start, end in windows_us)) / US_PER_SECOND
+
+
+def _max_fittable(windows_us: list[tuple[int, int]], min_gap_us: int) -> int:
+    """Pack minimum-length icons as early as possible, including across windows."""
+    count = next_start = 0
+    stride = MIN_ICON_US + min_gap_us
+    for start, end in windows_us:
+        first_start = max(start, next_start)
+        fits = (end - first_start + min_gap_us) // stride
+        if fits > 0:
+            count += fits
+            next_start = first_start + fits * stride
+    return count
+
+
+def compute_density_bounds(usable_s: Decimal, max_fittable: int | None = None) -> tuple[int, int]:
+    if usable_s < 15:
         return 0, 2
-    minimum = max(2, int(min(available_s, 6 * 18) // 18))
-    return minimum, min(8, max(minimum + 1, math.ceil(available_s / 12)))
+    raw_min = max(2, int(usable_s // 16))
+    raw_max = max(raw_min + 1, math.ceil(usable_s / 8))
+    minimum = min(raw_min, max_fittable) if max_fittable is not None else raw_min
+    return minimum, raw_max
 
 
 def check_avoid_ranges(placement: Placement, ranges: list[tuple[int, int, str]]) -> None:
@@ -383,6 +417,7 @@ def compile_icon_brief(
     avoid_ranges: Any = _OMITTED,
     kinetic_manifest: Any = _OMITTED,
     min_gap_s: Decimal | float = Decimal(6),
+    tail_guard_s: Decimal | float = DEFAULT_TAIL_GUARD_S,
     strict_density: bool = False,
     base_seed: int = DEFAULT_SEED,
     allow_kinetic_overlap: bool = False,
@@ -394,8 +429,9 @@ def compile_icon_brief(
         raise ValueError("episode_id 必须是非空字符串")
     duration = _seconds(brief.get("duration_s"), "icon_brief.duration_s")
     min_gap = _seconds(min_gap_s, "min_gap_s")
-    if duration < 0 or min_gap < 0:
-        raise ValueError("全片 duration_s 和 min_gap_s 必须大于等于 0")
+    tail_guard = _seconds(tail_guard_s, "tail_guard_s")
+    if duration < 0 or min_gap < 0 or tail_guard < 0:
+        raise ValueError("duration_s、min_gap_s 和 tail_guard_s 必须大于等于 0")
     items = brief.get("items")
     if not isinstance(items, list):
         raise ValueError("icon_brief.items 必须是数组")
@@ -409,12 +445,15 @@ def compile_icon_brief(
         ]),
         duration_us,
     )
-    # Preserve the decimal episode duration when comparing density thresholds.
+    min_gap_us, tail_guard_us = _to_us(min_gap), _to_us(tail_guard)
+    windows_us = _compute_free_windows_us(duration_us, hard_avoid_us, tail_guard_us=tail_guard_us)
+    usable = _usable_seconds(windows_us)
+    min_count, max_count = compute_density_bounds(usable, _max_fittable(windows_us, min_gap_us))
+    # Preserve the decimal episode duration for the compatibility summary.
     with localcontext() as ctx:
         ctx.prec = MAX_SECONDS_PRECISION + 12
         avoid_total = _covered_seconds(hard_avoid_us, duration)
         available = duration - avoid_total
-        min_count, max_count = compute_density_bounds(available)
 
     valid = validate_placements(items, duration_s=duration, min_gap_s=min_gap, max_count=max_count)
     compiled = []
@@ -422,7 +461,7 @@ def compile_icon_brief(
     warnings = []
     density_status = "within_range"
     if count < min_count:
-        warning = f"density_warning：实际 {count} 个，低于推荐下限 {min_count} 个（可用口播 {available:g} 秒）"
+        warning = f"density_warning：实际 {count} 个，低于推荐下限 {min_count} 个（有效空档 {usable:f} 秒）"
         if strict_density:
             raise ValueError(warning)
         warnings.append(warning)
@@ -461,6 +500,8 @@ def compile_icon_brief(
                         f"{concept} 与纯文字排版拍 {beat}（{_format_us(start)}–{_format_us(end)}s）"
                         "同屏重叠，建议用对角安全角位，避开同一侧"
                     )
+        if tail_guard_us and placement.end_us > duration_us - tail_guard_us:
+            warnings.append(f"{concept} 结束于片尾最后 {_format_us(tail_guard_us)}s 内，建议提前至前序空档")
         compiled.append({
             "concept_id": concept,
             "visual_subject": subject.strip(),
@@ -484,10 +525,13 @@ def compile_icon_brief(
             "duration_s": float(duration),
             "avoid_total_s": float(avoid_total),
             "available_s": float(available),
+            "usable_s": float(usable),
+            "free_window_count": len(windows_us),
+            "tail_guard_s": tail_guard_us / US_PER_SECOND,
             "min_recommended": min_count,
             "max_recommended": max_count,
             "actual_count": count,
-            "min_gap_s": _to_us(min_gap) / US_PER_SECOND,
+            "min_gap_s": min_gap_us / US_PER_SECOND,
             "density_status": density_status,
         },
         "warnings": warnings,
@@ -496,7 +540,7 @@ def compile_icon_brief(
             {"start_s": start / US_PER_SECOND, "end_s": end / US_PER_SECOND}
             for start, end, _ in hard_avoid_us
         ],
-        "free_windows": compute_free_windows(duration_us, hard_avoid_us),
+        "free_windows": _serialize_free_windows(windows_us),
     }
 
 
@@ -595,6 +639,7 @@ def compile_main(argv: list[str]) -> int:
     parser.add_argument("--kinetic-manifest", type=Path, help="纯文字排版 kinetic_manifest.json，默认作为硬避让")
     parser.add_argument("--allow-kinetic-overlap", action="store_true", help="调试兼容：纯文字排版只提示，不作硬避让")
     parser.add_argument("--min-gap", type=_decimal_argument, default=Decimal(6), help="相邻图标上一条结束到下一条开始的最小秒数")
+    parser.add_argument("--tail-guard", type=_decimal_argument, default=DEFAULT_TAIL_GUARD_S, help="片尾留白秒数，默认 1.5，0 关闭")
     parser.add_argument("--strict-density", action="store_true", help="不足推荐下限时拦截")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="首个图标的固定随机种子")
     args = parser.parse_args(argv)
@@ -604,7 +649,7 @@ def compile_main(argv: list[str]) -> int:
     kinetic = read_plan_json(args.kinetic_manifest) if args.kinetic_manifest else _OMITTED
     placements = compile_icon_brief(
         brief, avoid_ranges=avoid, kinetic_manifest=kinetic,
-        min_gap_s=args.min_gap, strict_density=args.strict_density, base_seed=args.seed,
+        min_gap_s=args.min_gap, tail_guard_s=args.tail_guard, strict_density=args.strict_density, base_seed=args.seed,
         allow_kinetic_overlap=args.allow_kinetic_overlap,
     )
     if _write_plan(args.output_json, placements):
@@ -618,12 +663,14 @@ def free_windows_main(argv: list[str]) -> int:
     parser.add_argument("--avoid-ranges", type=Path, action="append", help="避让 JSON，可重复传入")
     parser.add_argument("--kinetic-manifest", type=Path, help="纯文字排版 kinetic_manifest.json")
     parser.add_argument("--min-duration", type=_decimal_argument, default=Decimal("2.5"), help="最短窗口秒数，默认 2.5")
+    parser.add_argument("--tail-guard", type=_decimal_argument, default=DEFAULT_TAIL_GUARD_S, help="片尾留白秒数，默认 1.5，0 关闭")
     parser.add_argument("--output", type=Path, default=None, help="可选外部 JSON 路径，默认 stdout")
     args = parser.parse_args(argv)
     duration = _seconds(args.duration, "duration")
     minimum = _seconds(args.min_duration, "min_duration")
-    if duration < 0 or minimum < 0:
-        raise ValueError("duration 和 min_duration 必须大于等于 0")
+    tail_guard = _seconds(args.tail_guard, "tail_guard_s")
+    if duration < 0 or minimum < 0 or tail_guard < 0:
+        raise ValueError("duration、min_duration 和 tail_guard_s 必须大于等于 0")
     avoid = []
     for index, path in enumerate(args.avoid_ranges or [], 1):
         avoid.extend(_timed_ranges(read_plan_json(path), f"全屏避让文件[{index}]"))
@@ -634,7 +681,7 @@ def free_windows_main(argv: list[str]) -> int:
     data = {"duration_s": float(duration), "avoid_ranges": [
         {"start_s": start / US_PER_SECOND, "end_s": end / US_PER_SECOND}
         for start, end, _ in _merge_ranges(avoid, duration_us)
-    ], "free_windows": compute_free_windows(duration_us, avoid, _to_us(minimum))}
+    ], "free_windows": compute_free_windows(duration_us, avoid, _to_us(minimum), _to_us(tail_guard))}
     _write_plan(args.output, data)
     return 0
 
