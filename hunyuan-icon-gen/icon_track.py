@@ -31,16 +31,28 @@ import urllib.request
 import uuid
 from typing import Any, Callable
 
-from plan_icons import (
-    DEFAULT_MIN_GAP_S, DEFAULT_SCALE, DEFAULT_TAIL_GUARD_S, SAFE_CORNERS, TOKENS, TRACK_DEFAULTS, US_PER_SECOND,
-    _compute_free_windows_us, _format_us, _max_fittable, _number, _seconds, _timed_ranges, _to_us, _usable_seconds,
-    check_avoid_ranges, compute_density_bounds,
-    read_plan_json, validate_placements, validated_concept_id,
-    EXCLUDED_RUNTIME_TOP_DIRS as EXCLUDED_RUNTIME_TOP_DIRS,
-    assert_external_path as _assert_outside_repo,
-    publish_external_file as _publish_file,
-)
-from remove_bg import _assert_no_symlink_path, key_icon_to_transparent_png, validate_rgba_png
+if __package__:
+    from .plan_icons import (
+        DEFAULT_MIN_GAP_S, DEFAULT_SCALE, DEFAULT_TAIL_GUARD_S, SAFE_CORNERS, TOKENS, TRACK_DEFAULTS, US_PER_SECOND,
+        _compute_free_windows_us, _format_us, _max_fittable, _number, _seconds, _timed_ranges, _to_us, _usable_seconds,
+        check_avoid_ranges, compute_density_bounds,
+        read_plan_json, validate_placements, validated_concept_id,
+        EXCLUDED_RUNTIME_TOP_DIRS as EXCLUDED_RUNTIME_TOP_DIRS,
+        assert_external_path as _assert_outside_repo,
+        publish_external_file as _publish_file,
+    )
+    from .remove_bg import _assert_no_symlink_path, key_icon_to_transparent_png, validate_rgba_png
+else:
+    from plan_icons import (
+        DEFAULT_MIN_GAP_S, DEFAULT_SCALE, DEFAULT_TAIL_GUARD_S, SAFE_CORNERS, TOKENS, TRACK_DEFAULTS, US_PER_SECOND,
+        _compute_free_windows_us, _format_us, _max_fittable, _number, _seconds, _timed_ranges, _to_us, _usable_seconds,
+        check_avoid_ranges, compute_density_bounds,
+        read_plan_json, validate_placements, validated_concept_id,
+        EXCLUDED_RUNTIME_TOP_DIRS as EXCLUDED_RUNTIME_TOP_DIRS,
+        assert_external_path as _assert_outside_repo,
+        publish_external_file as _publish_file,
+    )
+    from remove_bg import _assert_no_symlink_path, key_icon_to_transparent_png, validate_rgba_png
 
 TRACK_NAME = TRACK_DEFAULTS["track_name"]
 RENDER_INDEX = int(TRACK_DEFAULTS["render_index"])
@@ -322,8 +334,8 @@ def _materialize_alpha_icon(
     return asset.local, response
 
 
-def _commit_injection(
-    assets: list[IconAsset], cache_dir: Path, target: Path, rendered: str,
+def _publish_icon_assets(
+    assets: list[IconAsset], cache_dir: Path,
     get_http_config: Callable[[], tuple[str, str]] | None,
     *, workers: int = 1,
 ) -> None:
@@ -377,7 +389,6 @@ def _commit_injection(
             else:
                 _publish_alpha_copy(alpha, local)
 
-        _publish_file(target, lambda staged: staged.write_text(rendered, encoding="utf-8", newline="\n"))
 
 
 def _sync_shared_cache(assets: list[IconAsset]) -> list[str]:
@@ -617,18 +628,7 @@ def _draft_duration_s(draft: dict, *, strict: bool, required: bool) -> Decimal |
     return _seconds(Decimal(min(limits)).scaleb(-6), "草稿主轨时长") if limits else None
 
 
-def inject_icon_track(
-    draft_content_path: Path,
-    placements: dict[str, Any],
-    *,
-    cache_dir: Path,
-    output_path: Path | None = None,
-    http_config: tuple[str, str] | None = None,
-    shared_cache: Path | None = None,
-    get_http_config: Callable[[], tuple[str, str]] | None = None,
-    allow_draft_track_overlap: bool = False,
-    workers: int = 1,
-) -> dict[str, Any]:
+def _check_injection_inputs(placements: dict[str, Any], cache_dir: Path, shared_cache: Path | None) -> None:
     if not isinstance(placements, dict):
         raise ValueError("icon_placements 必须是对象")
     _check_cache_path(cache_dir, directory=True)
@@ -636,16 +636,17 @@ def inject_icon_track(
         _check_cache_path(shared_cache, directory=True)
         if cache_dir.resolve().is_relative_to(shared_cache.resolve()):
             raise ValueError("当期缓存必须位于共享缓存目录之外")
-    target = output_path or draft_content_path
-    _assert_outside_repo(target)
-    if http_config is not None:
-        get_http_config = lambda: http_config
 
-    raw = draft_content_path.read_bytes()
-    if not raw.startswith(b"{"):
-        raise ValueError(f"草稿已加密或非 JSON，禁止写入：{draft_content_path}")
-    draft = json.loads(raw.decode("utf-8"))
 
+def _prepare_icon_injection(
+    draft: dict[str, Any],
+    placements: dict[str, Any],
+    *,
+    cache_dir: Path,
+    shared_cache: Path | None,
+    can_generate: bool,
+    allow_draft_track_overlap: bool = False,
+) -> tuple[dict[str, Any], list[IconAsset], bool]:
     schema = _int_value(placements.get("schema_version", 1), "schema_version")
     strict = schema >= 3
     items = placements.get("items")
@@ -735,7 +736,7 @@ def inject_icon_track(
         scale = _number(scale, "scale")
         if scale <= 0:
             raise ValueError(f"无效 scale：{scale}")
-        asset = _prepare_asset(item, placements, cache_dir, shared_cache, get_http_config is not None, strict=strict)
+        asset = _prepare_asset(item, placements, cache_dir, shared_cache, can_generate, strict=strict)
         prepared.append((placement, corner, scale, asset))
 
     new_segments = []
@@ -813,17 +814,48 @@ def inject_icon_track(
             raise ValueError("新增图标存在悬空素材引用 material_id 或 speed")
         tracks.append(track)
 
-    shared_cache_warnings = []
-    if new_segments or removed_managed_tracks or target != draft_content_path:
-        rendered = json.dumps(draft, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
-        assets = [asset for _, _, _, asset in prepared]
-        _commit_injection(assets, cache_dir, target, rendered, get_http_config, workers=workers)
-        shared_cache_warnings = _sync_shared_cache(assets)
-    return {
+    result = {
         "track_name": TRACK_NAME, "render_index": RENDER_INDEX, "count": len(manifest_items),
-        "items": manifest_items, "shared_cache_warnings": shared_cache_warnings,
+        "items": manifest_items, "shared_cache_warnings": [],
         "preexisting_dangling_extra_refs": preexisting_dangling,
     }
+    assets = [asset for _, _, _, asset in prepared]
+    return result, assets, bool(new_segments or removed_managed_tracks)
+
+
+def inject_icon_track(
+    draft_content_path: Path,
+    placements: dict[str, Any],
+    *,
+    cache_dir: Path,
+    output_path: Path | None = None,
+    http_config: tuple[str, str] | None = None,
+    shared_cache: Path | None = None,
+    get_http_config: Callable[[], tuple[str, str]] | None = None,
+    allow_draft_track_overlap: bool = False,
+    workers: int = 1,
+) -> dict[str, Any]:
+    _check_injection_inputs(placements, cache_dir, shared_cache)
+    target = output_path or draft_content_path
+    _assert_outside_repo(target)
+    if http_config is not None:
+        get_http_config = lambda: http_config
+
+    raw = draft_content_path.read_bytes()
+    if not raw.startswith(b"{"):
+        raise ValueError(f"草稿已加密或非 JSON，禁止写入：{draft_content_path}")
+    draft = json.loads(raw.decode("utf-8"))
+
+    result, assets, changed = _prepare_icon_injection(
+        draft, placements, cache_dir=cache_dir, shared_cache=shared_cache,
+        can_generate=get_http_config is not None, allow_draft_track_overlap=allow_draft_track_overlap,
+    )
+    if changed or target != draft_content_path:
+        rendered = json.dumps(draft, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+        _publish_icon_assets(assets, cache_dir, get_http_config, workers=workers)
+        _publish_file(target, lambda staged: staged.write_text(rendered, encoding="utf-8", newline="\n"))
+        result["shared_cache_warnings"] = _sync_shared_cache(assets)
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:

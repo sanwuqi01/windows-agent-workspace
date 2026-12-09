@@ -1,6 +1,7 @@
 from contextlib import redirect_stdout
 import hashlib
 import io
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -10,13 +11,14 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from uuid import UUID
 
 from PIL import Image
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from draft_compose import (
-    assert_unencrypted_draft, clean_subtitles, main, overlay, pack_draft,
+    _parse_layer_spec, assert_unencrypted_draft, clean_subtitles, main, overlay, pack_draft,
     repair_editable, update_ledger, verify_draft,
 )
 
@@ -257,6 +259,51 @@ class DraftComposeTests(unittest.TestCase):
         self.assertEqual(Path(output["materials"]["videos"][-1]["path"]), clip.resolve())
         with self.assertRaises(ValueError):
             overlay(self.draft_path, manifest, out, skip_process_check=True)
+
+    def test_compose_parses_windows_drive_letter(self):
+        clips = Path(r"F:\path\clips.json")
+        self.assertEqual(_parse_layer_spec(r"F:\path\clips.json:10000:AI空镜"), (clips, 10000, "AI空镜"))
+        self.assertEqual(_parse_layer_spec(r"F:\path\clips.json:11000"), (clips, 11000, "空镜"))
+
+    def test_compose_stable_layer_order_matches_serial_overlays(self):
+        layers = [
+            (12000, "纯文字排版"), (11000, "章节进度条"), (10000, "AI空镜"), (11000, "同层第二轨"),
+        ]
+        manifests = []
+        for index, (layer, name) in enumerate(layers):
+            media = self.root / f"asset-{index}.mp4"
+            media.write_bytes(bytes([index]))
+            clips = self.root / f"clips-{index}.json"
+            clips.write_text(json.dumps([{"path": media.name, "start_sec": .5, "duration_sec": 1}]),
+                             encoding="utf-8")
+            manifests.append((layer, name, clips))
+
+        source_bytes = self.draft_path.read_bytes()
+        composed = self.root / "composed"
+        args = ["compose", "--draft", str(self.draft_path), "--out", str(composed)]
+        for layer, name, clips in manifests:
+            args.extend(("--layer", f"{clips}:{layer}:{name}"))
+        ids = count(1)
+        with (patch("draft_compose.uuid.uuid4", side_effect=lambda: UUID(int=next(ids))),
+              patch("draft_compose.assert_jianying_closed") as check,
+              redirect_stdout(io.StringIO())):
+            self.assertEqual(main(args), 0)
+            check.assert_called_once()
+
+        serial = self.draft_path
+        ids = count(1)
+        with patch("draft_compose.uuid.uuid4", side_effect=lambda: UUID(int=next(ids))):
+            for index, (layer, name, clips) in enumerate(sorted(manifests, key=lambda row: row[0])):
+                destination = self.root / f"serial-{index}"
+                overlay(serial, clips, destination, name, render_index=layer)
+                serial = destination / serial.name
+        output = composed / self.draft_path.name
+        self.assertEqual(output.read_bytes(), serial.read_bytes())
+        self.assertEqual(verify_draft(output), verify_draft(serial))
+        tracks = assert_unencrypted_draft(output)["tracks"][1:]
+        self.assertEqual([track["name"] for track in tracks], ["AI空镜", "章节进度条", "同层第二轨", "纯文字排版"])
+        self.assertEqual([track["segments"][0]["render_index"] for track in tracks], [10000, 11000, 11000, 12000])
+        self.assertEqual(self.draft_path.read_bytes(), source_bytes)
 
     def test_explicit_overlay_layer_stays_below_namebar_in_either_order(self):
         repo = Path(__file__).resolve().parents[2]

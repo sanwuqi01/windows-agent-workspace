@@ -83,6 +83,25 @@ class EncodeTest(unittest.TestCase):
         _, problems = mp4.verify(out, width=renderer.style.width, height=renderer.style.height, fps=renderer.style.fps, duration=16.0)
         self.assertTrue(any("时长不符" in p for p in problems))
 
+    def test_encode_rgb_bytes_matches_image_input(self) -> None:
+        renderer = self._renderer()
+        settings = {"width": renderer.style.width, "height": renderer.style.height,
+                    "fps": renderer.style.fps, "preset": "ultrafast", "total_frames": 6}
+        times = [renderer.frame_time(index) for index in range(6)]
+        from_bytes = mp4.encode(
+            (renderer.render_rgb_bytes(time) for time in times), out_path=self.tmp / "rgb.mp4", **settings,
+        )
+        from_images = mp4.encode(
+            (renderer.render(time) for time in times), out_path=self.tmp / "pil.mp4", **settings,
+        )
+        self.assertEqual(from_bytes.read_bytes(), from_images.read_bytes())
+
+    def test_rejects_wrong_rgb_byte_length(self) -> None:
+        for length in (11, 13):
+            with self.subTest(length=length), self.assertRaisesRegex(RenderError, f"帧字节数 {length}"):
+                mp4.encode(iter([bytes(length)]), width=2, height=2, fps=30,
+                           out_path=self.tmp / f"wrong-{length}.mp4")
+
     def test_wrong_size_is_reported(self) -> None:
         renderer = self._renderer()
         out = self.tmp / "bar3.mp4"

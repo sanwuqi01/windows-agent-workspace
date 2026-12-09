@@ -1,8 +1,10 @@
 import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
 import tempfile
+from threading import Barrier, Event
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -53,6 +55,77 @@ class BatchIntakeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs"):
             module.intake(self.source, self.work, None, False, None, "missing-test-probe", "ffmpeg")
         self.assertEqual((self.source / "one.MP4").read_bytes(), b"video-one")
+
+    def test_streaming_copy_hash_matches_digest_and_rereads_only_target(self):
+        payload = bytes(range(256)) * 8193
+        source = self.source / "large.mp4"
+        source.write_bytes(payload)
+        target = self.work / source.name
+        expected = hashlib.sha256(payload).hexdigest()
+        with patch.object(module, "digest", wraps=module.digest) as digest:
+            self.assertEqual(module.copy_verified(source, target), expected)
+            digest.assert_called_once_with(target)
+        self.assertEqual(target.read_bytes(), payload)
+        self.assertFalse(target.samefile(source))
+
+    def test_transcode_reuses_known_sha256_and_verifies_written_media(self):
+        source = self.source / "wide.mov"
+        source.write_bytes(b"wide")
+        target = self.work / "vertical.mp4"
+        expected = module.digest(source)
+
+        def encode(args, **_kwargs):
+            Path(args[-1]).write_bytes(b"vertical")
+
+        with (patch.object(module, "digest", wraps=module.digest) as digest,
+              patch.object(module, "dimensions", return_value=(1080, 1920)),
+              patch.object(module.subprocess, "run", side_effect=encode) as run):
+            self.assertTrue(module.transcode(source, target, "probe", "encode", known_sha256=expected))
+            self.assertTrue(module.transcode(source, target, "probe", "encode", known_sha256=expected))
+            run.assert_called_once()
+            self.assertNotIn(source, [call.args[0] for call in digest.call_args_list])
+            self.assertEqual(digest.call_args.args, (target,))
+        receipt = json.loads(target.with_name(target.name + ".sha256.json").read_text(encoding="utf-8"))
+        self.assertEqual(receipt, {"source_sha256": expected, "output_sha256": module.digest(target)})
+
+    def test_parallel_transcodes_preserve_source_order_and_pass_known_hashes(self):
+        for name in ("B.mov", "a.mp4"):
+            (self.source / name).write_text(name, encoding="utf-8")
+        barrier = Barrier(2, timeout=5)
+        second_finished = Event()
+        finished = []
+
+        def encode(path, target, _probe, _encoder, *, known_sha256, **_kwargs):
+            self.assertEqual(known_sha256, module.digest(path))
+            barrier.wait()
+            if path.name.startswith("a"):
+                self.assertTrue(second_finished.wait(5))
+            target.write_bytes(b"vertical")
+            finished.append(target.name)
+            if path.name.startswith("B"):
+                second_finished.set()
+            return True
+
+        out = self.root / "transcoded"
+        out.mkdir()
+        with (patch.object(module, "dimensions", return_value=(1920, 1080)),
+              patch.object(module, "transcode", side_effect=encode)):
+            result = module.intake(self.source, self.work, out, False, None, "probe", "encode", workers=2)
+        self.assertEqual(finished, ["B_打标.mp4", "a_打标.mp4"])
+        self.assertEqual([Path(path).name for path in result["transcoded"]], ["a_打标.mp4", "B_打标.mp4"])
+        self.assertEqual([row["dst"] for row in result["videos"]], ["a_打标.mp4", "B_打标.mov"])
+
+    def test_parallel_request_rejects_same_stem_transcode_targets_before_writing(self):
+        (self.source / "wide.mov").write_bytes(b"first source")
+        (self.source / "wide.mp4").write_bytes(b"conflicting source")
+        out = self.root / "transcoded"
+
+        with patch.object(module, "transcode") as encode:
+            with self.assertRaisesRegex(ValueError, "transcoded filenames collide"):
+                module.intake(self.source, self.work, out, False, None, "probe", "encode", workers=2)
+            encode.assert_not_called()
+        self.assertFalse(self.work.exists())
+        self.assertFalse(out.exists())
 
     def test_docx_fix_backup_and_retry(self):
         (self.source / "v.mp4").write_bytes(b"v")

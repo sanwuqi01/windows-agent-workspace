@@ -12,11 +12,16 @@ import sys
 import tempfile
 import uuid
 
-from paths import REPO_ROOT, assert_external_path, assert_input_file, same_path
-from png import validate_png
+if __package__:
+    from .paths import assert_external_path, assert_input_file, same_path
+    from .png import validate_png
+    from ..scripts.draft_compose import _video_timeline, assert_jianying_closed, parse_draft, verify_draft
+else:
+    from paths import REPO_ROOT, assert_external_path, assert_input_file, same_path
+    from png import validate_png
 
-sys.path.append(str(REPO_ROOT))
-from scripts.draft_compose import _video_timeline, assert_jianying_closed, parse_draft, verify_draft
+    sys.path.append(str(REPO_ROOT))
+    from scripts.draft_compose import _video_timeline, assert_jianying_closed, parse_draft, verify_draft
 
 TRACK_NAME = "医生人名条"
 RENDER_INDEX = 11200
@@ -298,6 +303,26 @@ def _publish_injection(target: Path, content: bytes | None, avoid_path: Path | N
                 parent.rmdir()
 
 
+def _inject_namebar_data(draft: dict, placements: list[Placement], target: Path, *,
+                         rebase_from: Path | None = None) -> tuple[dict, bool]:
+    removed, preexisting_dangling = _prune(draft)
+    problems = []
+    video_tracks = [track for track in draft["tracks"] if track.get("type") == "video"]
+    end, _ = _video_timeline(video_tracks, problems)
+    if not video_tracks or problems:
+        raise ValueError("草稿主时间线无效：" + "、".join(problems or ["缺少主视频轨"]))
+    if any(item.end > end for item in placements):
+        raise ValueError(f"人名条结束时间超过草稿主轨（{end} 微秒）")
+    sizes = {path: validate_png(path, full_canvas=True) for path in dict.fromkeys(item.png for item in placements)}
+    if rebase_from is not None:
+        _rebase_materials(draft, rebase_from)
+    if placements:
+        _add_track(draft, placements, sizes, target)
+    result = {"track_name": TRACK_NAME, "render_index": RENDER_INDEX, "count": len(placements),
+              "duration_us": end, "draft": str(target), "preexisting_dangling_extra_refs": preexisting_dangling}
+    return result, bool(placements or removed)
+
+
 def inject_namebar_track(draft_path: Path, manifest: dict, *,
                          manifest_base: Path | None = None, output_path: Path | None = None,
                          avoid_path: Path | None = None, manifest_path: Path | None = None) -> dict:
@@ -320,23 +345,11 @@ def inject_namebar_track(draft_path: Path, manifest: dict, *,
     png_inputs = list(dict.fromkeys(item.png for item in placements))
     inputs = png_inputs if manifest_path is None else [*png_inputs, manifest_path]
     _protect_outputs(draft_path, draft.get("materials"), target, avoid_path, inputs)
-    removed, preexisting_dangling = _prune(draft)
-    problems = []
-    video_tracks = [track for track in draft["tracks"] if track.get("type") == "video"]
-    end, _ = _video_timeline(video_tracks, problems)
-    if not video_tracks or problems:
-        raise ValueError("草稿主时间线无效：" + "、".join(problems or ["缺少主视频轨"]))
-    if any(item.end > end for item in placements):
-        raise ValueError(f"人名条结束时间超过草稿主轨（{end} 微秒）")
-    sizes = {path: validate_png(path, full_canvas=True) for path in png_inputs}
-    if target.parent.resolve() != draft_path.parent.resolve():
-        _rebase_materials(draft, draft_path.parent)
-    if placements:
-        _add_track(draft, placements, sizes, target)
-    rendered = _encoded(draft) if placements or removed or target != draft_path else raw
+    rebase_from = draft_path.parent if target.parent.resolve() != draft_path.parent.resolve() else None
+    result, changed = _inject_namebar_data(draft, placements, target, rebase_from=rebase_from)
+    rendered = _encoded(draft) if changed or target != draft_path else raw
     ranges = {"ranges": [{"start_s": item.start / US_PER_SECOND, "end_s": item.end / US_PER_SECOND,
                           "label": "namebar"} for item in placements]}
     content = None if target == draft_path and rendered == raw else rendered
     _publish_injection(target, content, avoid_path, ranges)
-    return {"track_name": TRACK_NAME, "render_index": RENDER_INDEX, "count": len(placements),
-            "duration_us": end, "draft": str(target), "preexisting_dangling_extra_refs": preexisting_dangling}
+    return result

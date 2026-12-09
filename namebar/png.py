@@ -1,14 +1,20 @@
 """Validate namebar PNGs with the production icon pipeline's PNG decoder."""
 from pathlib import Path
+from importlib import import_module
 import struct
 import sys
 
 from PIL import Image
 
-from paths import REPO_ROOT, assert_input_file
+if __package__:
+    from .paths import assert_input_file
 
-sys.path.append(str(REPO_ROOT / "hunyuan-icon-gen"))
-from remove_bg import validate_rgba_png as _validate_rgba_png
+    _validate_rgba_png = import_module("..hunyuan-icon-gen.remove_bg", __package__).validate_rgba_png
+else:
+    from paths import REPO_ROOT, assert_input_file
+
+    sys.path.append(str(REPO_ROOT / "hunyuan-icon-gen"))
+    from remove_bg import validate_rgba_png as _validate_rgba_png
 
 
 def validate_png(path: Path, *, full_canvas: bool = False) -> tuple[int, int]:

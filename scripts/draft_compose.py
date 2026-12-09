@@ -760,6 +760,69 @@ def _pack_media(draft: dict, source_dir: Path) -> tuple[list, dict[Path, str]]:
     return rows, categories
 
 
+def _stage_packed_draft(draft: dict, source_dir: Path, staged: Path, out: Path,
+                        rows: list, categories: dict[Path, str], *, sync_draft_info: bool = True) -> dict:
+    files_by_category = dict.fromkeys(sorted({
+        _VOICE_CATEGORY, _OVERLAY_CATEGORY, *_VIDEO_CATEGORIES.values(), _AUDIO_CATEGORY, _OTHER_CATEGORY,
+    }), 0)
+    total_bytes = 0
+
+    resources = staged / "Resources"
+    resources.mkdir(parents=True)
+    destinations = {}
+    used_paths = set()
+    copy_jobs: list[tuple[Path, Path, str]] = []
+    for source, category in sorted(categories.items(), key=lambda item: (item[1], str(item[0]))):
+        directory = resources / category
+        directory.mkdir(exist_ok=True)
+        destination = directory / source.name
+        number = 2
+        while str(destination).casefold() in used_paths or destination.exists():
+            destination = directory / f"{number}_{source.name}"
+            number += 1
+        used_paths.add(str(destination).casefold())
+        destinations[source] = destination.relative_to(staged)
+        copy_jobs.append((source, destination, category))
+
+    if len(copy_jobs) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(copy_jobs))) as pool:
+            futures = [pool.submit(shutil.copyfile, src_f, dst_f) for src_f, dst_f, _ in copy_jobs]
+            for fut in futures:
+                fut.result()
+    else:
+        for src_f, dst_f, _ in copy_jobs:
+            shutil.copyfile(src_f, dst_f)
+
+    for _, destination, category in copy_jobs:
+        files_by_category[category] += 1
+        total_bytes += destination.stat().st_size
+
+    content = staged / "draft_content.json"
+    meta = source_dir / "draft_meta_info.json"
+    if meta.is_file():
+        shutil.copyfile(meta, staged / meta.name)
+
+    # Verify the same resource layout in-memory before publishing absolute paths at the final location.
+    for row, source in rows:
+        row["path"] = str(destinations[source])
+        if row.get("local_path"):
+            row["local_path"] = row["path"]
+    staged_check = _verify_draft_data(draft, b"{}", staged)
+    if not staged_check["ok"]:
+        raise ValueError("暂存草稿校验失败：" + "; ".join(staged_check["problems"]))
+
+    for row, source in rows:
+        row["path"] = str(out / destinations[source])
+        if row.get("local_path"):
+            row["local_path"] = row["path"]
+    data = _draft_bytes(draft)
+    content.write_bytes(data)
+    if sync_draft_info:
+        (staged / "draft_info.json").write_bytes(data)
+    return {"files_by_category": files_by_category, "total_bytes": total_bytes,
+            "sha256": hashlib.sha256(data).hexdigest()}
+
+
 def pack_draft(draft_path: str | Path, out_dir: str | Path, *,
                clean_subtitles: bool = True, repair_editable: bool = True,
                sync_draft_info: bool = True, skip_process_check: bool = False) -> dict:
@@ -778,77 +841,20 @@ def pack_draft(draft_path: str | Path, out_dir: str | Path, *,
     rows, categories = _pack_media(draft, src.parent)
     repair_stats = _repair_editable(draft) if repair_editable else {}
     subtitle_stats = _clean_subtitles(draft) if clean_subtitles else {"cleaned_texts": 0, "removed_commas": 0}
-    files_by_category = dict.fromkeys(sorted({
-        _VOICE_CATEGORY, _OVERLAY_CATEGORY, *_VIDEO_CATEGORIES.values(), _AUDIO_CATEGORY, _OTHER_CATEGORY,
-    }), 0)
-    total_bytes = 0
-
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".draft-pack-", dir=out.parent) as staging:
         staged = Path(staging) / "draft"
-        resources = staged / "Resources"
-        resources.mkdir(parents=True)
-        destinations = {}
-        used_paths = set()
-        copy_jobs: list[tuple[Path, Path, str]] = []
-        for source, category in sorted(categories.items(), key=lambda item: (item[1], str(item[0]))):
-            directory = resources / category
-            directory.mkdir(exist_ok=True)
-            destination = directory / source.name
-            number = 2
-            while str(destination).casefold() in used_paths or destination.exists():
-                destination = directory / f"{number}_{source.name}"
-                number += 1
-            used_paths.add(str(destination).casefold())
-            destinations[source] = destination.relative_to(staged)
-            copy_jobs.append((source, destination, category))
-
-        if len(copy_jobs) > 1:
-            with ThreadPoolExecutor(max_workers=min(4, len(copy_jobs))) as pool:
-                futures = [pool.submit(shutil.copyfile, src_f, dst_f) for src_f, dst_f, _ in copy_jobs]
-                for fut in futures:
-                    fut.result()
-        else:
-            for src_f, dst_f, _ in copy_jobs:
-                shutil.copyfile(src_f, dst_f)
-
-        for _, destination, category in copy_jobs:
-            files_by_category[category] += 1
-            total_bytes += destination.stat().st_size
-
-        content = staged / "draft_content.json"
-        meta = src.parent / "draft_meta_info.json"
-        if meta.is_file():
-            shutil.copyfile(meta, staged / meta.name)
-
-        # Verify the same resource layout in-memory before publishing absolute paths at the final location.
-        for row, source in rows:
-            row["path"] = str(destinations[source])
-            if row.get("local_path"):
-                row["local_path"] = row["path"]
-        staged_check = _verify_draft_data(draft, b"{}", staged)
-        if not staged_check["ok"]:
-            raise ValueError("暂存草稿校验失败：" + "; ".join(staged_check["problems"]))
-
-        for row, source in rows:
-            row["path"] = str(out / destinations[source])
-            if row.get("local_path"):
-                row["local_path"] = row["path"]
-        data = _draft_bytes(draft)
-        content.write_bytes(data)
-        if sync_draft_info:
-            (staged / "draft_info.json").write_bytes(data)
+        package = _stage_packed_draft(draft, src.parent, staged, out, rows, categories, sync_draft_info=sync_draft_info)
         if out.exists() or out.is_symlink():
             raise ValueError("输出目录已存在")
         staged.rename(out)
         try:
-            verified = _require_valid_draft(out / content.name, "打包后草稿校验失败")
+            verified = _require_valid_draft(out / "draft_content.json", "打包后草稿校验失败")
         except Exception:
             shutil.rmtree(out)
             raise
 
-    return {"ok": True, "path": str(out), "files_by_category": files_by_category,
-            "total_bytes": total_bytes, **subtitle_stats, "repair_stats": repair_stats,
+    return {"ok": True, "path": str(out), **package, **subtitle_stats, "repair_stats": repair_stats,
             "sha256": verified["sha256"]}
 
 

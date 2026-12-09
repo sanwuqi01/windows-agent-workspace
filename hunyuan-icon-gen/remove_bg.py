@@ -18,7 +18,10 @@ import sys
 from typing import Callable
 import zlib
 
-from plan_icons import assert_external_path, publish_external_file
+if __package__:
+    from .plan_icons import assert_external_path, publish_external_file
+else:
+    from plan_icons import assert_external_path, publish_external_file
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 PNG_BIT_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}

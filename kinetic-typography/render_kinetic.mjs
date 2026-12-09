@@ -10,14 +10,12 @@
  * Usage:
  *   node render_kinetic.mjs <plan.json> <output_dir> [--per-beat] [--preview] [--black-mp4] [--prores-mov]
  */
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
-
-const execFileAsync = promisify(execFile);
 
 const WIDTH = 1080;
 const HEIGHT = 1920;
@@ -566,89 +564,119 @@ async function safeRmDir(dirPath) {
 async function renderClip(cdp, beatsWithSchedule, durationS, outMovPath, kfPngPath, tag = 'full') {
   const safeTag = String(tag).replace(/[^a-zA-Z0-9_-]/g, '_');
   const htmlFile = path.join(resolvedOut, `_render_tmp_${safeTag}.html`);
-  const framesDir = path.join(resolvedOut, `_frames_tmp_${safeTag}`);
-  await safeRmDir(framesDir);
-  fs.mkdirSync(framesDir, { recursive: true });
   fs.writeFileSync(htmlFile, buildHtml(beatsWithSchedule), 'utf8');
 
-  await cdp.send('Page.navigate', { url: pathToFileURL(htmlFile).href });
-  await sleep(350);
-  await cdp.send('Runtime.evaluate', { expression: 'document.fonts.ready', awaitPromise: true });
-  await cdp.send('Runtime.evaluate', { expression: 'window.__autoFit()' });
+  try {
+    await cdp.send('Page.navigate', { url: pathToFileURL(htmlFile).href });
+    await sleep(350);
+    await cdp.send('Runtime.evaluate', { expression: 'document.fonts.ready', awaitPromise: true });
+    await cdp.send('Runtime.evaluate', { expression: 'window.__autoFit()' });
 
-  // Ceiling frame count avoids 3-7ms short-clip micro-speedup in Jianying
-  const totalFrames = Math.max(1, Math.ceil(durationS * FPS));
-  const kfIndex = Math.min(totalFrames - 1, Math.round(Math.min(durationS * 0.72, durationS - 0.5) * FPS));
+    // Ceiling frame count avoids 3-7ms short-clip micro-speedup in Jianying
+    const totalFrames = Math.max(1, Math.ceil(durationS * FPS));
+    const kfIndex = Math.min(totalFrames - 1, Math.round(Math.min(durationS * 0.72, durationS - 0.5) * FPS));
 
-  let prevStateKey = null;
-  let prevBuf = null;
-  for (let f = 0; f < totalFrames; f++) {
-    const t = f / FPS;
-    const evalRes = await cdp.send('Runtime.evaluate', {
-      expression: `window.__setTimeAndKey(${t.toFixed(4)})`,
-      returnByValue: true,
-    });
-    const stateKey = evalRes?.result?.value ?? null;
-    let buf;
-    if (prevStateKey !== null && stateKey !== null && stateKey === prevStateKey && prevBuf !== null) {
-      buf = prevBuf;
-    } else {
-      const res = await cdp.send('Page.captureScreenshot', { format: 'png', omitBackground: alphaMovMode });
-      buf = Buffer.from(res.data, 'base64');
-      prevStateKey = stateKey;
-      prevBuf = buf;
-    }
-    fs.writeFileSync(path.join(framesDir, `frame_${String(f).padStart(4, '0')}.png`), buf);
-    if (kfPngPath && f === kfIndex) {
-      fs.writeFileSync(kfPngPath, buf);
-    }
-  }
+    // Jianying's GPU compositor blends transparent .mov video tracks with Premultiplied Alpha
+    // (`Out = FG_stored + (1 - A) * BG`). Straight-alpha PNG frames overexpose semi-transparent
+    // watermarks to white over non-black backgrounds. Bake exact premultiplied RGB (`FG * A`)
+    // while preserving lossless original alpha via overlay-on-black + alphamerge (immune to
+    // FFmpeg 9+ png encoder auto-unpremultiplying frames tagged with alpha_mode=premultiplied).
+    const premulFilter =
+      `color=c=black:s=${WIDTH}x${HEIGHT}:r=${FPS}[bg];` +
+      `[0:v]split[fg][a];` +
+      `[bg][fg]overlay=shortest=1:format=rgb[pm];` +
+      `[a]alphaextract[al];` +
+      `[pm][al]alphamerge,format=rgba[out]`;
 
-  // Jianying's GPU compositor blends transparent .mov video tracks with Premultiplied Alpha
-  // (`Out = FG_stored + (1 - A) * BG`). Straight-alpha PNG frames overexpose semi-transparent
-  // watermarks to white over non-black backgrounds. Bake exact premultiplied RGB (`FG * A`)
-  // while preserving lossless original alpha via overlay-on-black + alphamerge (immune to
-  // FFmpeg 9+ png encoder auto-unpremultiplying frames tagged with alpha_mode=premultiplied).
-  const premulFilter =
-    `color=c=black:s=${WIDTH}x${HEIGHT}:r=${FPS}[bg];` +
-    `[0:v]split[fg][a];` +
-    `[bg][fg]overlay=shortest=1:format=rgb[pm];` +
-    `[a]alphaextract[al];` +
-    `[pm][al]alphamerge,format=rgba[out]`;
-
-  const ffmpegArgs = blackMp4Mode
-    ? [
-        '-y', '-framerate', String(FPS),
-        '-i', path.join(framesDir, 'frame_%04d.png'),
-        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '18', '-preset', 'veryfast',
-        '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
-        '-movflags', '+faststart',
-        outMovPath,
-      ]
-    : proresMovMode
+    const outputArgs = blackMp4Mode
       ? [
-          '-y', '-framerate', String(FPS),
-          '-i', path.join(framesDir, 'frame_%04d.png'),
-          '-filter_complex', premulFilter,
-          '-map', '[out]',
-          '-c:v', 'prores_ks', '-profile:v', '4444', '-vendor', 'apl0',
-          '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16', '-qscale:v', '4',
-          '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
-          outMovPath,
-        ]
-      : [
-          '-y', '-framerate', String(FPS),
-          '-i', path.join(framesDir, 'frame_%04d.png'),
-          '-filter_complex', premulFilter,
-          '-map', '[out]',
-          '-c:v', 'png', '-compression_level', '1', '-pix_fmt', 'rgba',
+          '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '18', '-preset', 'veryfast',
+          '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
           '-movflags', '+faststart',
           outMovPath,
-        ];
-  await execFileAsync(FFMPEG_BIN, ffmpegArgs, { maxBuffer: 16 * 1024 * 1024 });
+        ]
+      : proresMovMode
+        ? [
+            '-filter_complex', premulFilter,
+            '-map', '[out]',
+            '-c:v', 'prores_ks', '-profile:v', '4444', '-vendor', 'apl0',
+            '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16', '-qscale:v', '4',
+            '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+            outMovPath,
+          ]
+        : [
+            '-filter_complex', premulFilter,
+            '-map', '[out]',
+            '-c:v', 'png', '-compression_level', '1', '-pix_fmt', 'rgba',
+            '-movflags', '+faststart',
+            outMovPath,
+          ];
+    const proc = spawn(FFMPEG_BIN, [
+      '-y', '-framerate', String(FPS), '-f', 'image2pipe', '-vcodec', 'png', '-i', 'pipe:0',
+      ...outputArgs,
+    ], { stdio: ['pipe', 'ignore', 'pipe'] });
+    const pipe = new AbortController();
+    let encoderError;
+    let stderr = '';
+    proc.stderr.setEncoding('utf8');
+    proc.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-8192); });
+    const abortPipe = error => {
+      encoderError ??= error;
+      pipe.abort(error);
+    };
+    proc.on('error', abortPipe);
+    proc.stdin.on('error', abortPipe);
+    proc.stdin.once('close', () => pipe.abort(new Error('FFmpeg closed its input')));
+    const closed = new Promise(resolve => {
+      proc.once('close', (code, signal) => {
+        pipe.abort(new Error('FFmpeg closed its input'));
+        resolve(code ?? signal);
+      });
+    });
 
-  await safeRmDir(framesDir);
-  try { fs.rmSync(htmlFile, { force: true }); } catch {}
+    try {
+      let prevStateKey = null;
+      let prevBuf = null;
+      for (let f = 0; f < totalFrames; f++) {
+        const t = f / FPS;
+        const evalRes = await cdp.send('Runtime.evaluate', {
+          expression: `window.__setTimeAndKey(${t.toFixed(4)})`,
+          returnByValue: true,
+        });
+        const stateKey = evalRes?.result?.value ?? null;
+        if (stateKey === null || stateKey !== prevStateKey || prevBuf === null) {
+          const res = await cdp.send('Page.captureScreenshot', { format: 'png', omitBackground: alphaMovMode });
+          prevBuf = Buffer.from(res.data, 'base64');
+          prevStateKey = stateKey;
+        }
+        if (kfPngPath && f === kfIndex) {
+          fs.writeFileSync(kfPngPath, prevBuf);
+        }
+        pipe.signal.throwIfAborted();
+        if (!proc.stdin.write(prevBuf)) {
+          await once(proc.stdin, 'drain', { signal: pipe.signal });
+        }
+      }
+      proc.stdin.end();
+      const status = await closed;
+      if (status !== 0 || encoderError) {
+        throw new Error(`FFmpeg failed (${encoderError?.message ?? status})\n${stderr.trim()}`);
+      }
+    } catch (error) {
+      const pipeFailed = pipe.signal.aborted && (error === pipe.signal.reason || error.code === 'ABORT_ERR');
+      proc.stdin.destroy();
+      if (proc.pid && proc.exitCode === null && proc.signalCode === null) {
+        proc.kill('SIGKILL');
+      }
+      const status = await closed;
+      if (pipeFailed) {
+        throw new Error(`FFmpeg closed its input early (${encoderError?.message ?? status})\n${stderr.trim()}`, { cause: error });
+      }
+      throw error;
+    }
+  } finally {
+    try { fs.rmSync(htmlFile, { force: true }); } catch {}
+  }
 }
 
 async function withBrowserWorker(workerIdx, basePort, fn) {
@@ -705,7 +733,7 @@ async function main() {
     const clipSlots = new Array(enrichedBeats.length);
     const sfxSlots = new Array(enrichedBeats.length);
 
-    await Promise.all(
+    const workers = await Promise.allSettled(
       Array.from({ length: workerCount }, (_, workerIdx) =>
         withBrowserWorker(workerIdx, basePort, async (cdp) => {
           while (true) {
@@ -743,9 +771,14 @@ async function main() {
               segment_animations: segAnims,
             };
           }
+        }).catch(error => {
+          nextIdx = enrichedBeats.length;
+          throw error;
         }),
       ),
     );
+    const failure = workers.find(worker => worker.status === 'rejected');
+    if (failure) throw failure.reason;
 
     const clips = clipSlots;
     const sfxEvents = sfxSlots.flat();

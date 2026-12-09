@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import struct
+from threading import Barrier, Event
 import unittest
 import zlib
 from unittest.mock import patch
@@ -122,6 +123,75 @@ def brief(duration=30, *items):
 
 
 class HunyuanIconTests(unittest.TestCase):
+    def test_four_workers_deduplicate_generation_and_keep_injection_order(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            draft = new_draft(root / "draft_content.json", 15_000_000)
+            original = draft.read_bytes()
+            items = [
+                {"concept_id": concept, "prompt": "公共提示词", "start_s": start, "duration_s": 1.5}
+                for concept, start in [("first", 1), ("later", 9), ("FIRST", 5), ("middle", 3), ("last", 12)]
+            ]
+            alpha_png = png_bytes()
+
+            def stage_jobs():
+                barrier = Barrier(4, timeout=5)
+                later_finished = Event()
+                finished = []
+
+                def stage(asset, directory, _config, **_kwargs):
+                    barrier.wait()
+                    if asset.concept == "first":
+                        self.assertTrue(later_finished.wait(5))
+                    self.assertEqual(draft.read_bytes(), original)
+                    alpha = directory / "alpha.png"
+                    alpha.write_bytes(alpha_png)
+                    finished.append(asset.concept)
+                    if asset.concept == "later":
+                        later_finished.set()
+                    return alpha, {"tempFileURL": IMAGE_URL}
+
+                return stage, finished
+
+            stage, finished = stage_jobs()
+            cache = root / "generated"
+            with patch.object(icon_track, "_stage_alpha_icon", side_effect=stage) as jobs:
+                generated = icon_track.generate_icons_via_http(
+                    {"icons": items}, cache_dir=cache, endpoint=ENDPOINT, token=TEST_TOKEN, workers=4,
+                )
+            self.assertEqual(jobs.call_count, 4)
+            self.assertCountEqual(finished, ["first", "later", "middle", "last"])
+            self.assertLess(finished.index("later"), finished.index("first"))
+            self.assertEqual([row["concept_id"] for row in generated["icons"]],
+                             ["first", "later", "FIRST", "middle", "last"])
+            self.assertEqual(generated["icons"][0]["alpha_png"], generated["icons"][2]["alpha_png"])
+            self.assertEqual(len(list(cache.glob("*.png"))), 4)
+
+            stage, finished = stage_jobs()
+            cache = root / "injected"
+            shared = root / "shared"
+            with patch.object(icon_track, "_stage_alpha_icon", side_effect=stage) as jobs:
+                injected = icon_track.inject_icon_track(
+                    draft, {"items": items}, cache_dir=cache, shared_cache=shared,
+                    http_config=(ENDPOINT, TEST_TOKEN), workers=4,
+                )
+            self.assertEqual(jobs.call_count, 4)
+            self.assertCountEqual(finished, ["first", "later", "middle", "last"])
+            self.assertLess(finished.index("later"), finished.index("first"))
+            self.assertEqual([row["concept_id"] for row in injected["items"]],
+                             ["first", "middle", "FIRST", "later", "last"])
+            saved = read_json(draft)
+            segments = saved["tracks"][-1]["segments"]
+            self.assertEqual([segment["target_timerange"]["start"] for segment in segments],
+                             [1_000_000, 3_000_000, 5_000_000, 9_000_000, 12_000_000])
+            materials = saved["materials"]["videos"][1:]
+            self.assertEqual([segment["material_id"] for segment in segments], [row["id"] for row in materials])
+            self.assertEqual([row["path"] for row in materials], [row["alpha_png"] for row in injected["items"]])
+            self.assertEqual(materials[0]["path"], materials[2]["path"])
+            self.assertEqual(len(list(cache.glob("*.png"))), 4)
+            self.assertEqual(len(list(shared.glob("*.png"))), 4)
+            self.assertTrue(verify_draft(draft)["ok"])
+
     def test_plans_icons_locked_to_frosted_3d_with_v35_protocol(self):
         script = "不是怀上了再补，而是孕前提前三个月吃叶酸，宝宝神经管闭合在四到六周，每天标准量0.4毫克。"
         plan = plan_icons.plan_icons_from_text(script, max_icons=4, base_seed=20261207)

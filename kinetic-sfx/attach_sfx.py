@@ -95,17 +95,7 @@ def build_sfx_plan(
     }
 
 
-def inject_sfx_into_draft(
-    draft_content_path: Path,
-    sfx_plan: dict[str, Any],
-    *,
-    output_path: Path | None = None,
-) -> dict[str, Any]:
-    raw = draft_content_path.read_bytes().decode("utf-8-sig")
-    if not raw.lstrip().startswith("{"):
-        raise ValueError(f"草稿已加密或非 JSON，禁止写入：{draft_content_path}")
-    draft = json.loads(raw)
-
+def _inject_sfx_data(draft: dict[str, Any], sfx_plan: dict[str, Any]) -> None:
     # Idempotent cleanup of previously managed kinetic SFX track & its materials
     tracks = draft.setdefault("tracks", [])
     old_tracks = [t for t in tracks if t.get("kinetic_sfx_managed") or t.get("name") == TRACK_NAME]
@@ -176,6 +166,18 @@ def inject_sfx_into_draft(
             "kinetic_sfx_managed": True,
         })
 
+
+def inject_sfx_into_draft(
+    draft_content_path: Path,
+    sfx_plan: dict[str, Any],
+    *,
+    output_path: Path | None = None,
+) -> dict[str, Any]:
+    raw = draft_content_path.read_bytes().decode("utf-8-sig")
+    if not raw.lstrip().startswith("{"):
+        raise ValueError(f"草稿已加密或非 JSON，禁止写入：{draft_content_path}")
+    draft = json.loads(raw)
+    _inject_sfx_data(draft, sfx_plan)
     target = output_path or draft_content_path
     target.write_text(json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8")
     return sfx_plan

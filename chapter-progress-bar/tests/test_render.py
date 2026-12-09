@@ -121,6 +121,14 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(a, b)
         self.assertEqual(first.render(4.0).tobytes(), first.render(4.0).tobytes())
 
+    def test_cached_rgb_bytes_match_every_frame(self) -> None:
+        renderer = self._renderer()
+        for index, time_s, frame in renderer.frames():
+            with self.subTest(frame=index):
+                rgb = renderer.render_rgb_bytes(time_s)
+                self.assertEqual(rgb, frame.tobytes())
+                self.assertIs(renderer.render_rgb_bytes(time_s), rgb)
+
     def test_color_change_takes_effect(self) -> None:
         renderer = self._renderer(style_overrides={"progress": "#E8452C"})
         image = renderer.render(3.0)

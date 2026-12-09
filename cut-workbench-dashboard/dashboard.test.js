@@ -17,7 +17,7 @@ function setup(t) {
     const save=(rows=[row]) => fs.writeFileSync(path.join(dir,'交付清单.json'),JSON.stringify({version:1,batch:name,episodes:rows}));
     const write=(file,data) => { const target=path.join(dir,file); fs.mkdirSync(path.dirname(target),{recursive:true}); fs.writeFileSync(target,data); };
     const ep=() => buildData(root).batches.find(b=>b.name===name).episodes[0];
-    return {row,save,write,ep};
+    return {row,save,write,ep,draftPath:path.join(dir,'draft_content.json')};
   }
   return batch;
 }
@@ -49,4 +49,67 @@ test('旧批次、损坏清单、重复单期和文件冲突都不冒认交付',
   for(const other of [{...a.row,dst:'另一条.mov'},{...a.row,subject:'乙'}]){
     a.save([a.row,other]); assert.equal(a.ep().note,'清单身份冲突'); assert.equal(a.ep().generated,false);
   }
+});
+
+test('草稿摘要跨请求命中，mtime 单独变化时立即重读', t => {
+  const a = setup(t)('A', '甲');
+  a.row.review = {reviewer:'验收员', sha256:createHash('sha256').update(draft).digest('hex')};
+  a.save();
+  a.write('draft_content.json', draft);
+  const readFile = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, 'readFileSync', (file, ...options) => {
+    if (file === a.draftPath) reads++;
+    return readFile(file, ...options);
+  });
+  assert.equal(a.ep().reviewed, true);
+  assert.equal(a.ep().reviewed, true);
+  assert.equal(reads, 1);
+  const {mtimeMs} = fs.statSync(a.draftPath);
+  fs.utimesSync(a.draftPath, new Date(mtimeMs), new Date(mtimeMs + 2000));
+  assert.equal(a.ep().reviewed, true);
+  assert.equal(reads, 2);
+});
+
+test('等长修改立即使旧验收失效，替换文件即使保留 mtime 也会重读', t => {
+  const a = setup(t)('A', '甲');
+  const original = draft.replace('{}', '{"id":"a"}');
+  const changed = original.replace('"a"', '"b"');
+  assert.equal(Buffer.byteLength(original), Buffer.byteLength(changed));
+  a.row.review = {reviewer:'验收员', sha256:createHash('sha256').update(original).digest('hex')};
+  a.save();
+  a.write('draft_content.json', original);
+  const fixedTime = new Date('2026-01-01T00:00:00Z');
+  fs.utimesSync(a.draftPath, fixedTime, fixedTime);
+  assert.equal(a.ep().reviewed, true);
+
+  a.write('draft_content.json', changed);
+  assert.equal(a.ep().reviewed, false);
+  a.row.review.sha256 = createHash('sha256').update(changed).digest('hex');
+  a.save();
+  fs.utimesSync(a.draftPath, fixedTime, fixedTime);
+  assert.equal(a.ep().reviewed, true);
+  a.write('replacement.json', original);
+  const replacement = path.join(path.dirname(a.draftPath), 'replacement.json');
+  fs.utimesSync(replacement, fixedTime, fixedTime);
+  fs.renameSync(replacement, a.draftPath);
+  assert.equal(fs.statSync(a.draftPath).mtimeMs, fixedTime.getTime());
+  assert.equal(a.ep().reviewed, false);
+});
+
+test('写入中的无效 JSON 不会跨请求缓存 null', t => {
+  const a = setup(t)('A', '甲');
+  a.save();
+  a.write('draft_content.json', draft);
+  const readFile = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, 'readFileSync', (file, ...options) => {
+    // Simulate observing an incomplete read after stat, with no later metadata change.
+    if (file === a.draftPath && ++reads <= 2) return Buffer.from('{');
+    return readFile(file, ...options);
+  });
+  assert.equal(a.ep().generated, false);
+  assert.equal(a.ep().generated, false);
+  assert.equal(a.ep().generated, true);
+  assert.equal(reads, 3);
 });

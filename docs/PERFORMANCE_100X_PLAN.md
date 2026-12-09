@@ -166,5 +166,26 @@
 
 - **Codex-W2-1（Win11 实机）**：备份 `asr-win` `pip freeze` 后升级 PyTorch 至 `cu128+`，实测 `faster-whisper` + GPU 对齐无 DLL/精度回归后再移除 `talking-head-auot-cut/工作台环境.cmd` 中的 `KBCG_ALIGNER_DEVICE=cpu`。
 - **Codex-W2-2（CloudBase）**：为 `hunyuan-icon-gen/cloudbase_function/index.js` 增加 `archive: false` 选项，在 Win11 实测直连 `image.url` 可达性与 TTL 后在 `icon_track.py` 启用。
-- **Codex-W3-1（`kinetic-typography` 50×–100×）**：第一步先在 `render_kinetic.mjs` 中用内存管道（`ffmpeg -f image2pipe`）消除 `_frames_tmp` 磁盘 PNG 读写；第二步再评估 `skia-python`（配 `skparagraph`/HarfBuzz + 与 Chromium 逐帧像素 diff 门禁）替代 Headless Chrome。
-- **Codex-W3-2（`scripts/pipeline_compose.py`）**：将 Step 6 全链路（`10000→11000→11200→11500→12000→sfx→repair→clean→pack`）合并为单进程编排器，注意隔离各子模块 `sys.path` 命名冲突（如 `paths.py`、`schema.py`），并增加与串行 CLI 输出的端到端等价性测试。
+- **Codex-W3-1（第二步）**：评估 `skia-python`（配 `skparagraph`/HarfBuzz + 与 Chromium 逐帧像素 diff 门禁）替代 Headless Chrome。
+
+### 4.4 Aster 接力验收（2026-12-09）
+
+| 任务 | 状态 | 验证结果 |
+|---|---|---|
+| **Wave 1 专项回归** | 已补齐 | 逐帧 RGB 字节一致、MP4 字节帧长度拦截、看板缓存与失效、流式哈希与落盘回读、并发转码和图标保序去重、Windows 盘符解析及多层合轨等价。 |
+| **Codex-W3-1 第一步** | 已实现，待 Win 11 实机验收 | FFmpeg 从 stdin 接收 PNG，静帧复用 Buffer，保留预览 PNG。macOS 用固定截图输入对照旧实现，PNG MOV、ProRes MOV、H.264 MP4 各 18 帧的解码哈希与时间戳一致，预览 PNG 字节一致。模拟编码器提前退出通过，`node --check` 通过。 |
+| **Codex-W3-2** | 已实现，待 Win 11 实机验收 | 单进程按 `10000→11000→11200→11500→12000→sfx→repair→clean→pack` 执行。打包和非打包草稿均通过分步 CLI 对照，核对轨序、素材引用、编辑字段、字幕和 `verify-draft`，并测试视觉避让、单次进程检查、单次源草稿读取、模块隔离和原子发布。 |
+
+指定的 7 套测试共 304 项通过，0 失败。各套为 `scripts` 121、`chapter-progress-bar` 75、`hunyuan-icon-gen` 60、`kinetic-sfx` 3、`kinetic-typography` 7、`namebar` 32、看板 6。本地 Chromium 的 CDP 未能启动，渲染对照使用固定截图和真实 FFmpeg。剪映实机播放和听审待验收。
+
+Windows Step 6 示例。三份 clips 清单沿用 `overlay --clips` 的数组格式，包含 `path`、`start_sec`、`duration_sec`，相对素材路径以各自清单目录为准。
+
+```bat
+python scripts\pipeline_compose.py --draft "F:\本期\粗剪\draft_content.json" --out-dir "F:\本期\终稿" ^
+  --empty-shots "F:\本期\空镜\clips.json" --chapter-bar "F:\本期\章节条\clips.json" ^
+  --kinetic-clips "F:\本期\排版\clips.json" --namebar-manifest "F:\本期\namebar.json" ^
+  --icon-placements "F:\本期\icon_placements.json" --icon-cache-dir "F:\本期\icons_cache" ^
+  --kinetic-manifest "F:\本期\排版\kinetic_manifest.json" --pack
+```
+
+按本期素材选择人名条、图标和动效音效参数。图标需调用 CloudBase 时显式加 `--icon-auto-generate`，可用 `--icon-shared-cache` 复用跨期缓存。省略 `--pack` 时复制草稿目录并沿用分步回填的素材路径规则。两种模式都写入字节一致的 `draft_content.json` 和 `draft_info.json`，校验通过后发布到新的独立目录。
