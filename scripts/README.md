@@ -54,6 +54,9 @@ python scripts\verify_cut_semantics.py check-receipt plan.json verify_receipt.js
 ```bat
 python scripts\draft_compose.py verify-draft F:\草稿\初剪\draft_content.json --json
 python scripts\draft_compose.py overlay --draft F:\草稿\初剪\draft_content.json --clips F:\分镜\clips.json --render-index 10000 --out F:\草稿\终稿
+python scripts\draft_compose.py repair-editable F:\草稿\终稿\draft_content.json
+python scripts\draft_compose.py clean-subtitles F:\草稿\终稿\draft_content.json
+python scripts\draft_compose.py pack-draft F:\草稿\终稿\draft_content.json --out-dir F:\交付\医生科普01
 python scripts\draft_compose.py ledger --batch-dir F:\工作副本\第七批 --subject 就诊准备 --episode 01 --dst 01_打标.mp4 --set files.draft=F:\草稿\终稿\draft_content.json --add-shot F:\分镜\镜01.mp4
 ```
 
@@ -72,6 +75,14 @@ python scripts\draft_compose.py ledger --batch-dir F:\工作副本\第七批 --s
 其他视频轨只有在全部片段静音，且每段都被层级严格更低的视频轨完整覆盖时，才按叠加轨处理。比较层级时取高层轨的最小值和低层轨的最大值，缺省的 `render_index` 为 0。叠加轨和字幕轨不计入总时长。视频和音频轨均校验素材路径及绑定。
 
 `verify-draft --base-dir` 可指定相对素材路径的基准。退出剪映后执行回填，输出目录须全新。`clips.json` 示例为 `[{"path":"镜01.mp4","start_sec":3.5,"duration_sec":5.0,"label":"镜01"}]`，相对路径以清单所在目录为准。实际播放验收后，将 `--reviewer 姓名` 加到登记命令，脚本核验最终草稿并登记对应文件的 SHA-256。
+
+`overlay` 为新素材和片段写入原生编辑字段。`repair-editable` 补齐已有草稿的缺项，包括本地素材默认 `check_flag=63487`、裁剪、缩放、关键帧和颜色设置。已有自定义值保留，每个视频片段绑定独立的变速素材。`fixed_material_flags` 和 `fixed_segment_fields` 按有补项的素材和片段计数，重复修复时各项修复计数归零。
+
+`clean-subtitles` 逐行移除首尾逗号、顿号、句号和空格，把行中逗号替换为空格并压缩连续空格。剪映字幕 JSON 中的 `styles[].range` 按字符重算，越界端点收回到文本范围内，空区间剔除。返回改动的字幕条数、移除或替换的逗号数和草稿 SHA-256。`repair-editable` 和 `clean-subtitles` 均支持 `--out <路径>`，省略时原子更新原文件。
+
+`pack-draft` 要求源明文草稿通过 `verify-draft`，目标为源目录外尚未创建的目录。它复制轨道引用的视频和音频到 `Resources` 下的口播、AI 空镜、纯文字排版、混元图标、章节进度条、人名条、音效和其他素材目录。多处引用同一源文件时复用一份副本，跨类别引用按目录编号优先。同类同名文件用序号区分。草稿中的素材路径指向目标目录内的绝对路径，因此打包时请指定最终使用位置。源目录中的 `draft_meta_info.json` 按原字节复制。
+
+打包默认修复编辑字段、清理字幕并同步与 `draft_content.json` 字节一致的 `draft_info.json`。可用 `--no-repair-editable`、`--no-clean-subtitles` 或 `--no-sync-draft-info` 分别关闭。工程校验通过后返回分类文件数 `files_by_category`、素材总字节数 `total_bytes`、字幕和修复统计，以及草稿 SHA-256。
 
 ## 受控部署
 

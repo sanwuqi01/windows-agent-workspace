@@ -1,4 +1,4 @@
-"""Validate CapCut/Jianying drafts and maintain the delivery ledger.
+"""Compose, validate, and package Jianying drafts and maintain the delivery ledger.
 
 Times inside a Jianying draft are microseconds; clip manifests use seconds.
 This script only handles unencrypted JSON drafts and never opens Jianying.
@@ -6,10 +6,12 @@ This script only handles unencrypted JSON drafts and never opens Jianying.
 from __future__ import annotations
 
 import argparse
+from copy import deepcopy
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -103,13 +105,14 @@ def _known_overlay(track):
 
 @dataclass
 class _VideoTrack:
+    index: int
     label: str
     intervals: list
     layers: list
     muted: bool
 
 
-def _video_timeline(video_tracks, problems):
+def _analyze_video_timeline(video_tracks, problems):
     candidates = []
     overlays = []
     for i, track in enumerate(video_tracks):
@@ -125,15 +128,16 @@ def _video_timeline(video_tracks, problems):
             overlays.append((label, intervals))
             continue
         if len(video_tracks) == 1:
-            return _check_continuity(intervals, 0, label, problems), label
+            return _check_continuity(intervals, 0, label, problems), label, {i}
         layers = [seg.get("render_index", 0) for seg in segments if isinstance(seg, dict)]
         if len(layers) != len(segments) or not all(type(x) in (int, float) for x in layers):
             layers = []
         muted = all(isinstance(seg, dict) and seg.get("volume") == 0 for seg in segments)
-        candidates.append(_VideoTrack(label, intervals, layers, muted))
+        candidates.append(_VideoTrack(i, label, intervals, layers, muted))
 
     spans = []
     main_intervals = []
+    main_indices = set()
     for track in candidates:
         if track.muted and track.layers:
             lower = (interval for other in candidates if other.layers and max(other.layers) < min(track.layers)
@@ -144,12 +148,18 @@ def _video_timeline(video_tracks, problems):
         end = _check_continuity(track.intervals, start, track.label, problems)
         spans.append((start, end))
         main_intervals.extend(track.intervals)
+        main_indices.add(track.index)
 
     for label, intervals in overlays:
         if not _covers(main_intervals, intervals):
             problems.append(f"{label}叠加片段超出主时间线")
     end = _check_continuity(sorted(spans), 0, "视频轨间", problems)
-    return end, "接龙视频轨" if len(spans) > 1 else "主轨"
+    return end, "接龙视频轨" if len(spans) > 1 else "主轨", main_indices
+
+
+def _video_timeline(video_tracks, problems):
+    end, label, _ = _analyze_video_timeline(video_tracks, problems)
+    return end, label
 
 
 def verify_draft(path: str | Path, base_dir: str | Path | None = None) -> dict:
@@ -202,14 +212,73 @@ def verify_draft(path: str | Path, base_dir: str | Path | None = None) -> dict:
             "sha256": hashlib.sha256(raw).hexdigest()}
 
 
-def _default_clip() -> dict:
-    return {
-        "alpha": 1.0,
-        "flip": {"horizontal": False, "vertical": False},
-        "rotation": 0.0,
-        "scale": {"x": 1.0, "y": 1.0},
-        "transform": {"x": 0.0, "y": 0.0},
-    }
+_CLIP_DEFAULTS = {
+    "alpha": 1.0,
+    "flip": {"horizontal": False, "vertical": False},
+    "rotation": 0.0,
+    "scale": {"x": 1.0, "y": 1.0},
+    "transform": {"x": 0.0, "y": 0.0},
+}
+
+_VIDEO_DEFAULTS = {
+    "audio_fade": None,
+    "category_id": "",
+    "category_name": "local",
+    "check_flag": 63487,
+    "crop": {
+        "lower_left_x": 0.0, "lower_left_y": 1.0,
+        "lower_right_x": 1.0, "lower_right_y": 1.0,
+        "upper_left_x": 0.0, "upper_left_y": 0.0,
+        "upper_right_x": 1.0, "upper_right_y": 0.0,
+    },
+    "crop_ratio": "free",
+    "crop_scale": 1.0,
+    "local_material_id": "",
+    "material_id": "",
+    "media_path": "",
+}
+
+_SEGMENT_DEFAULTS = {
+    "common_keyframes": [],
+    "keyframe_refs": [],
+    "enable_adjust": True,
+    "enable_color_correct_adjust": False,
+    "enable_color_curves": True,
+    "enable_color_match_adjust": False,
+    "enable_color_wheels": True,
+    "enable_lut": True,
+    "enable_smart_color_adjust": False,
+    "hdr_settings": {"intensity": 1.0, "mode": 1, "nits": 1000},
+    "is_tone_modify": False,
+    "last_nonzero_volume": 1.0,
+    "reverse": False,
+    "track_attribute": 0,
+    "track_render_index": 0,
+    "uniform_scale": {"on": True, "value": 1.0},
+}
+
+
+def _fill_missing(values: dict, defaults: dict, *, repair_objects: bool = False) -> bool:
+    changed = False
+    for key, value in defaults.items():
+        nested = isinstance(value, dict)
+        if key not in values or (repair_objects and nested and not isinstance(values[key], dict)):
+            values[key] = deepcopy(value)
+            changed = True
+        elif nested and isinstance(values[key], dict):
+            if _fill_missing(values[key], value, repair_objects=repair_objects):
+                changed = True
+    return changed
+
+
+def _fill_video_dimensions(material: dict, width: int, height: int) -> bool:
+    changed = False
+    for field, default in (("width", width), ("height", height)):
+        value = material.get(field)
+        if type(value) not in (int, float) or not value > 0:
+            material[field] = default
+            changed = True
+    return changed
 
 
 def _new_speed_material(speed_value: float = 1.0) -> dict:
@@ -222,114 +291,99 @@ def _new_speed_material(speed_value: float = 1.0) -> dict:
     }
 
 
-def repair_editable(draft_path: str | Path, out_path: str | Path | None = None,
-                    default_width: int = 1080, default_height: int = 1920) -> dict:
-    """Backfill missing clip, per-segment speed bindings, track flags, and video dims so Jianying UI unlocks scale/speed."""
-    src = Path(draft_path).resolve()
-    dst = Path(out_path).resolve() if out_path else src
-    draft = assert_unencrypted_draft(src)
+def _repair_editable(draft: dict, default_width: int = 1080, default_height: int = 1920) -> dict:
     tracks = draft.setdefault("tracks", [])
     materials = draft.setdefault("materials", {})
     speeds = materials.setdefault("speeds", [])
     videos = materials.setdefault("videos", [])
     speed_by_id = {s.get("id"): s for s in speeds if isinstance(s, dict) and s.get("id")}
-    video_by_id = {v.get("id"): v for v in videos if isinstance(v, dict) and v.get("id")}
 
     used_speed_ids: set[str] = set()
-    stats = {"fixed_tracks": 0, "fixed_clips": 0, "fixed_speeds": 0, "deduped_speeds": 0, "fixed_video_dims": 0}
+    stats = dict.fromkeys(("fixed_tracks", "fixed_clips", "fixed_speeds", "deduped_speeds",
+                           "fixed_video_dims", "fixed_material_flags", "fixed_segment_fields"), 0)
+
+    for video in videos:
+        if isinstance(video, dict):
+            stats["fixed_material_flags"] += _fill_missing(video, _VIDEO_DEFAULTS)
+            stats["fixed_video_dims"] += _fill_video_dimensions(video, default_width, default_height)
 
     for track in tracks:
         if not isinstance(track, dict) or track.get("type") != "video":
             continue
-        track_changed = False
-        if "attribute" not in track:
-            track["attribute"] = 0
-            track_changed = True
-        if "flag" not in track:
-            track["flag"] = 0
-            track_changed = True
-        if track_changed:
-            stats["fixed_tracks"] += 1
+        stats["fixed_tracks"] += _fill_missing(track, {"attribute": 0, "flag": 0})
 
         for seg in track.get("segments", []):
             if not isinstance(seg, dict):
                 continue
-            # 1) Ensure clip object is complete so Jianying scale/position handles unlock
-            clip = seg.get("clip")
-            default_c = _default_clip()
-            if not isinstance(clip, dict):
-                seg["clip"] = default_c
-                stats["fixed_clips"] += 1
-            else:
-                clip_changed = False
-                for key, val in default_c.items():
-                    if key not in clip or (isinstance(val, dict) and not isinstance(clip.get(key), dict)):
-                        clip[key] = val
-                        clip_changed = True
-                    elif isinstance(val, dict):
-                        for sub_k, sub_v in val.items():
-                            if sub_k not in clip[key]:
-                                clip[key][sub_k] = sub_v
-                                clip_changed = True
-                if clip_changed:
-                    stats["fixed_clips"] += 1
+            stats["fixed_clips"] += _fill_missing(seg, {"clip": _CLIP_DEFAULTS}, repair_objects=True)
+            stats["fixed_segment_fields"] += _fill_missing(seg, _SEGMENT_DEFAULTS)
 
-            if "enable_adjust" not in seg:
-                seg["enable_adjust"] = True
-
-            # 2) Ensure every video segment has its own unique materials.speeds binding
             refs = seg.get("extra_material_refs")
             if not isinstance(refs, list):
                 refs = []
                 seg["extra_material_refs"] = refs
-            bound_speed_ids = [r for r in refs if r in speed_by_id]
-            seg_speed_val = seg.get("speed")
-            speed_float = float(seg_speed_val) if isinstance(seg_speed_val, (int, float)) and not isinstance(seg_speed_val, bool) and seg_speed_val > 0 else 1.0
-            if not bound_speed_ids:
-                sp = _new_speed_material(speed_float)
-                speeds.append(sp)
-                speed_by_id[sp["id"]] = sp
-                refs.append(sp["id"])
-                used_speed_ids.add(sp["id"])
+            speed_indices = [i for i, ref in enumerate(refs) if isinstance(ref, str) and ref in speed_by_id]
+            if not speed_indices:
+                value = seg.get("speed")
+                speed = _new_speed_material(value if type(value) in (int, float) and value > 0 else 1.0)
+                speeds.append(speed)
+                speed_by_id[speed["id"]] = speed
+                refs.append(speed["id"])
+                used_speed_ids.add(speed["id"])
                 stats["fixed_speeds"] += 1
-            else:
-                primary_sp = bound_speed_ids[0]
-                if primary_sp in used_speed_ids:
-                    # Clone dedicated speed object so editing one segment never locks/mutates another
-                    orig = speed_by_id[primary_sp]
-                    sp = _new_speed_material(orig.get("speed", speed_float))
-                    speeds.append(sp)
-                    speed_by_id[sp["id"]] = sp
-                    idx = refs.index(primary_sp)
-                    refs[idx] = sp["id"]
-                    used_speed_ids.add(sp["id"])
-                    stats["deduped_speeds"] += 1
-                else:
-                    used_speed_ids.add(primary_sp)
+                continue
 
-            # 3) Ensure video material has positive width/height
-            mat = video_by_id.get(seg.get("material_id"))
-            if isinstance(mat, dict):
-                w, h = mat.get("width"), mat.get("height")
-                if not (isinstance(w, int) and w > 0) or not (isinstance(h, int) and h > 0):
-                    mat["width"] = default_width
-                    mat["height"] = default_height
-                    stats["fixed_video_dims"] += 1
+            index = speed_indices[0]
+            speed_id = refs[index]
+            shared = speed_id in used_speed_ids
+            if shared:
+                speed = deepcopy(speed_by_id[speed_id])
+                speed["id"] = uuid.uuid4().hex.upper()
+                speed_id = refs[index] = speed["id"]
+                speeds.append(speed)
+                speed_by_id[speed_id] = speed
+            used_speed_ids.add(speed_id)
+            for duplicate in reversed(speed_indices[1:]):
+                del refs[duplicate]
+            stats["deduped_speeds"] += shared or len(speed_indices) > 1
+    return stats
 
+
+def _draft_bytes(draft: dict) -> bytes:
+    return (json.dumps(draft, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def _require_valid_draft(path: Path, message: str, base_dir: Path | None = None) -> dict:
+    result = verify_draft(path, base_dir=base_dir)
+    if not result["ok"]:
+        raise ValueError(f"{message}：" + "; ".join(result["problems"]))
+    return result
+
+
+def _write_verified_draft(draft: dict, dst: Path, base_dir: Path, message: str) -> dict:
     dst.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=dst.parent, delete=False) as stream:
-        tmp = Path(stream.name)
-        try:
-            json.dump(draft, stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
-            stream.close()
-            tmp.replace(dst)
-        finally:
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=dst.parent, delete=False) as stream:
+            tmp = Path(stream.name)
+            stream.write(_draft_bytes(draft))
+        _require_valid_draft(tmp, message, base_dir)
+        tmp.replace(dst)
+    finally:
+        if tmp is not None:
             tmp.unlink(missing_ok=True)
+    return _require_valid_draft(dst, message, base_dir)
 
-    verified = verify_draft(dst, base_dir=src.parent if dst != src else None)
-    if not verified["ok"]:
-        raise ValueError("修复后草稿校验失败：" + "; ".join(verified["problems"]))
+
+def repair_editable(draft_path: str | Path, out_path: str | Path | None = None,
+                    default_width: int = 1080, default_height: int = 1920) -> dict:
+    """Backfill native video editing fields and dedicate one speed material to each segment."""
+    assert_jianying_closed()
+    src = Path(draft_path).resolve()
+    dst = Path(out_path).resolve() if out_path else src
+    draft = assert_unencrypted_draft(src)
+    stats = _repair_editable(draft, default_width, default_height)
+    verified = _write_verified_draft(draft, dst, src.parent, "修复后草稿校验失败")
     return {"ok": True, "path": str(dst), **stats, "sha256": verified["sha256"]}
 
 
@@ -390,12 +444,13 @@ def overlay(draft_path: str | Path, clips_path: str | Path, out: str | Path,
         mid, sid = uuid.uuid4().hex.upper(), uuid.uuid4().hex.upper()
         sp = _new_speed_material(1.0)
         speeds.append(sp)
-        materials.append({"id": mid, "path": str(media), "type": "video", "material_name": label,
-                          "duration": duration, "width": 1080, "height": 1920, "has_audio": False})
+        materials.append({**deepcopy(_VIDEO_DEFAULTS), "id": mid, "path": str(media), "type": "video",
+                          "material_name": label, "duration": duration,
+                          "width": 1080, "height": 1920, "has_audio": False})
         segments.append({"id": sid, "material_id": mid, "target_timerange": {"start": start, "duration": duration},
                          "source_timerange": {"start": 0, "duration": duration},
-                         "clip": _default_clip(),
-                         "enable_adjust": True,
+                         **deepcopy(_SEGMENT_DEFAULTS),
+                         "clip": deepcopy(_CLIP_DEFAULTS),
                          "extra_material_refs": [sp["id"]],
                          "render_index": layer,
                          "visible": True, "speed": 1.0, "volume": 0.0, "name": label})
@@ -415,6 +470,241 @@ def overlay(draft_path: str | Path, clips_path: str | Path, out: str | Path,
             raise ValueError("输出目录已存在")
         staged.rename(out)
         return result
+
+
+def _clean_subtitle_text(text: str) -> tuple[str, list[int]]:
+    # Each old character boundary maps to the number of retained characters before it.
+    output = []
+    boundaries = [0]
+    edge_chars = " ,，、。"
+    for part, line in enumerate(re.split(r"(\r\n|\r|\n)", text)):
+        start, end = 0, len(line)
+        if part % 2 == 0:
+            start = len(line) - len(line.lstrip(edge_chars))
+            end = len(line.rstrip(edge_chars))
+        for i, char in enumerate(line):
+            if start <= i < end:
+                if char in " ,，":
+                    if not output or output[-1] != " ":
+                        output.append(" ")
+                else:
+                    output.append(char)
+            boundaries.append(len(output))
+    return "".join(output), boundaries
+
+
+def _remap_subtitle_styles(styles: list, boundaries: list[int]) -> list:
+    mapped = []
+    last = len(boundaries) - 1
+    for style in styles:
+        if not isinstance(style, dict) or "range" not in style:
+            mapped.append(style)
+            continue
+        span = style["range"]
+        if not isinstance(span, list) or len(span) != 2 or any(type(i) is not int for i in span):
+            continue
+        start, end = (boundaries[min(last, max(0, i))] for i in span)
+        if start < end:
+            mapped.append({**style, "range": [start, end]})
+    return mapped
+
+
+def _clean_subtitles(draft: dict) -> dict:
+    stats = {"cleaned_texts": 0, "removed_commas": 0}
+    materials = draft.get("materials")
+    rows = materials.get("texts") if isinstance(materials, dict) else None
+    if not isinstance(rows, list):
+        return stats
+
+    for row in rows:
+        content = row.get("content") if isinstance(row, dict) else None
+        if not isinstance(content, str):
+            continue
+        try:
+            payload = json.loads(content)
+        except json.JSONDecodeError:
+            payload = None
+            text = content
+        else:
+            if not isinstance(payload, dict) or not isinstance(payload.get("text"), str):
+                continue
+            text = payload["text"]
+
+        cleaned, boundaries = _clean_subtitle_text(text)
+        if payload is None:
+            if cleaned == text:
+                continue
+            row["content"] = cleaned
+        else:
+            styles = payload.get("styles")
+            mapped = _remap_subtitle_styles(styles, boundaries) if isinstance(styles, list) else styles
+            if cleaned == text and mapped == styles:
+                continue
+            payload["text"] = cleaned
+            if isinstance(styles, list):
+                payload["styles"] = mapped
+            row["content"] = json.dumps(payload, ensure_ascii=False)
+        stats["cleaned_texts"] += 1
+        stats["removed_commas"] += text.count(",") + text.count("，")
+    return stats
+
+
+def clean_subtitles(draft_path: str | Path, out_path: str | Path | None = None) -> dict:
+    """Clean subtitle text and remap its half-open style ranges."""
+    assert_jianying_closed()
+    src = Path(draft_path).resolve()
+    dst = Path(out_path).resolve() if out_path else src
+    draft = assert_unencrypted_draft(src)
+    stats = _clean_subtitles(draft)
+    if dst.parent != src.parent:
+        _require_valid_draft(src, "源草稿校验失败")
+        for kind in ("videos", "audios"):
+            for row in draft["materials"].get(kind, []):
+                for field in ("path", "local_path"):
+                    value = row.get(field)
+                    if value and not Path(value).is_absolute():
+                        row[field] = str((src.parent / value).resolve())
+    verified = _write_verified_draft(draft, dst, dst.parent, "字幕清理后草稿校验失败")
+    return {"ok": True, **stats, "sha256": verified["sha256"]}
+
+
+_VOICE_CATEGORY = "01_口播"
+_AUDIO_CATEGORY = "07_音效"
+_OTHER_CATEGORY = "08_其他素材"
+_VIDEO_CATEGORIES = {
+    "纯文字排版": "03_纯文字排版",
+    "图标叠加": "04_混元图标",
+    "章节进度条": "05_章节进度条",
+    "人名条": "06_人名条",
+}
+_OVERLAY_CATEGORY = "02_AI空镜"
+
+
+def _video_category(track: dict, on_main_timeline: bool) -> str:
+    name = str(track.get("name", "")).casefold()
+    if track.get("hunyuan_icon_managed") is True:
+        return _VIDEO_CATEGORIES["图标叠加"]
+    for match, category in _VIDEO_CATEGORIES.items():
+        if match in name:
+            return category
+    if "空镜" in name or "overlay" in name or _known_overlay(track):
+        return _OVERLAY_CATEGORY
+    return _VOICE_CATEGORY if on_main_timeline else _OTHER_CATEGORY
+
+
+def _pack_media(draft: dict, source_dir: Path) -> tuple[list, dict[Path, str]]:
+    tracks = [track for track in draft["tracks"] if isinstance(track, dict)]
+    video_tracks = [track for track in tracks if track.get("type") == "video"]
+    _, _, main_indices = _analyze_video_timeline(video_tracks, [])
+    video_categories = {}
+    for i, track in enumerate(video_tracks):
+        category = _video_category(track, i in main_indices)
+        for segment in track["segments"]:
+            mid = segment["material_id"]
+            video_categories[mid] = min(category, video_categories.get(mid, category))
+
+    referenced = set(video_categories)
+    for track in tracks:
+        segments = track.get("segments")
+        if not isinstance(segments, list):
+            continue
+        for segment in segments:
+            if not isinstance(segment, dict):
+                continue
+            if isinstance(segment.get("material_id"), str):
+                referenced.add(segment["material_id"])
+            refs = segment.get("extra_material_refs")
+            if isinstance(refs, list):
+                referenced.update(ref for ref in refs if isinstance(ref, str))
+
+    rows = []
+    categories = {}
+    for kind in ("videos", "audios"):
+        table = draft["materials"].get(kind, [])
+        draft["materials"][kind] = [row for row in table if row.get("id") in referenced]
+        for row in draft["materials"][kind]:
+            source = _resolve_material(_material_path(row), source_dir).resolve()
+            category = (_AUDIO_CATEGORY if kind == "audios"
+                        else video_categories.get(row["id"], _OTHER_CATEGORY))
+            categories[source] = min(category, categories.get(source, category))
+            rows.append((row, source))
+    return rows, categories
+
+
+def pack_draft(draft_path: str | Path, out_dir: str | Path, *,
+               clean_subtitles: bool = True, repair_editable: bool = True,
+               sync_draft_info: bool = True) -> dict:
+    """Publish a verified draft with one local copy of each referenced media file."""
+    assert_jianying_closed()
+    src = Path(draft_path).resolve()
+    requested = Path(out_dir)
+    out = requested.resolve()
+    if requested.is_symlink() or out.exists() or out == src.parent or out.is_relative_to(src.parent):
+        raise ValueError("打包输出目录必须是新的独立目录，且不能位于源草稿目录内")
+    draft = assert_unencrypted_draft(src)
+    _require_valid_draft(src, "源草稿校验失败")
+    rows, categories = _pack_media(draft, src.parent)
+    repair_stats = _repair_editable(draft) if repair_editable else {}
+    subtitle_stats = _clean_subtitles(draft) if clean_subtitles else {"cleaned_texts": 0, "removed_commas": 0}
+    files_by_category = dict.fromkeys(sorted({
+        _VOICE_CATEGORY, _OVERLAY_CATEGORY, *_VIDEO_CATEGORIES.values(), _AUDIO_CATEGORY, _OTHER_CATEGORY,
+    }), 0)
+    total_bytes = 0
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".draft-pack-", dir=out.parent) as staging:
+        staged = Path(staging) / "draft"
+        resources = staged / "Resources"
+        resources.mkdir(parents=True)
+        destinations = {}
+        used_paths = set()
+        for source, category in sorted(categories.items(), key=lambda item: (item[1], str(item[0]))):
+            directory = resources / category
+            directory.mkdir(exist_ok=True)
+            destination = directory / source.name
+            number = 2
+            while str(destination).casefold() in used_paths or destination.exists():
+                destination = directory / f"{number}_{source.name}"
+                number += 1
+            shutil.copyfile(source, destination)
+            used_paths.add(str(destination).casefold())
+            destinations[source] = destination.relative_to(staged)
+            files_by_category[category] += 1
+            total_bytes += destination.stat().st_size
+
+        content = staged / "draft_content.json"
+        meta = src.parent / "draft_meta_info.json"
+        if meta.is_file():
+            shutil.copyfile(meta, staged / meta.name)
+
+        # Verify the same resource layout before publishing absolute paths at the final location.
+        for row, source in rows:
+            row["path"] = str(destinations[source])
+            if row.get("local_path"):
+                row["local_path"] = row["path"]
+        content.write_bytes(_draft_bytes(draft))
+        _require_valid_draft(content, "暂存草稿校验失败")
+
+        for row, source in rows:
+            row["path"] = str(out / destinations[source])
+            if row.get("local_path"):
+                row["local_path"] = row["path"]
+        data = _draft_bytes(draft)
+        content.write_bytes(data)
+        if sync_draft_info:
+            (staged / "draft_info.json").write_bytes(data)
+        if out.exists() or out.is_symlink():
+            raise ValueError("输出目录已存在")
+        staged.rename(out)
+        try:
+            verified = _require_valid_draft(out / content.name, "打包后草稿校验失败")
+        except Exception:
+            shutil.rmtree(out)
+            raise
+
+    return {"ok": True, "path": str(out), "files_by_category": files_by_category,
+            "total_bytes": total_bytes, **subtitle_stats, "repair_stats": repair_stats,
+            "sha256": verified["sha256"]}
 
 
 def _ledger_ref(path: str, batch_dir: Path) -> str:
@@ -514,9 +804,22 @@ def main(argv: list[str] | None = None) -> int:
     ov.add_argument("--track-name", default="空镜", help="空镜轨名称（默认：空镜）。自定义名称同样写入空镜来源标记。")
     ov.add_argument("--render-index", type=int, help="指定视频层序。生产 AI 空镜用 10000，省略时取现有视频层最高值加一。")
     ov.add_argument("--skip-process-check", action="store_true")
-    rep = sub.add_parser("repair-editable", description="为视频轨片段补齐 clip、独立 speed 绑定与画布尺寸，解除剪映变速/缩放锁死。")
+    rep = sub.add_parser("repair-editable", description="补齐剪映原生视频素材和片段字段，并建立独立的变速绑定。")
     rep.add_argument("draft")
     rep.add_argument("--out", help="可选输出路径，省略则原地原子更新")
+    clean = sub.add_parser("clean-subtitles", description="清理字幕逗号并重算样式范围。")
+    clean.add_argument("draft")
+    clean.add_argument("--out", help="可选输出路径，省略则原地原子更新")
+    pack = sub.add_parser("pack-draft", description="将引用的素材分类复制到独立的剪映工程目录。")
+    pack.add_argument("draft")
+    pack.add_argument("--out-dir", required=True)
+    for flag, help_text in (
+        ("clean-subtitles", "清理字幕逗号"),
+        ("repair-editable", "补齐剪映原生编辑字段"),
+        ("sync-draft-info", "同步写出字节一致的 draft_info.json"),
+    ):
+        pack.add_argument("--" + flag, action=argparse.BooleanOptionalAction,
+                          default=True, help=help_text + "（默认开启）")
     led = sub.add_parser("ledger")
     for flag in ("batch-dir", "subject", "episode", "dst"):
         led.add_argument("--" + flag, required=True)
@@ -534,6 +837,11 @@ def main(argv: list[str] | None = None) -> int:
                              render_index=args.render_index)
         elif args.command == "repair-editable":
             result = repair_editable(args.draft, args.out)
+        elif args.command == "clean-subtitles":
+            result = clean_subtitles(args.draft, args.out)
+        elif args.command == "pack-draft":
+            result = pack_draft(args.draft, args.out_dir, clean_subtitles=args.clean_subtitles,
+                                repair_editable=args.repair_editable, sync_draft_info=args.sync_draft_info)
         else:
             result = update_ledger(args.batch_dir, args.subject, args.episode, args.dst,
                                    [item for group in args.set for item in group], args.add_shot, args.reviewer)

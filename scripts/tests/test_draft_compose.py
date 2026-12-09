@@ -1,17 +1,24 @@
+from contextlib import redirect_stdout
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from draft_compose import assert_unencrypted_draft, main, overlay, repair_editable, update_ledger, verify_draft
+from draft_compose import (
+    assert_unencrypted_draft, clean_subtitles, main, overlay, pack_draft,
+    repair_editable, update_ledger, verify_draft,
+)
 
 
 class DraftComposeTests(unittest.TestCase):
@@ -32,6 +39,37 @@ class DraftComposeTests(unittest.TestCase):
 
     def write_draft(self):
         self.draft_path.write_text(json.dumps(self.draft), encoding="utf-8")
+
+    def run_cli(self, *args):
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            self.assertEqual(main(list(map(str, args))), 0)
+        return json.loads(stdout.getvalue())
+
+    def assert_native_video_fields(self, material, custom=None):
+        expected = {
+            "audio_fade": None, "category_id": "", "category_name": "local", "check_flag": 63487,
+            "crop": {
+                "lower_left_x": 0.0, "lower_left_y": 1.0, "lower_right_x": 1.0, "lower_right_y": 1.0,
+                "upper_left_x": 0.0, "upper_left_y": 0.0, "upper_right_x": 1.0, "upper_right_y": 0.0,
+            },
+            "crop_ratio": "free", "crop_scale": 1.0, "local_material_id": "",
+            "material_id": "", "media_path": "", "width": 1080, "height": 1920,
+        }
+        expected.update(custom or {})
+        self.assertEqual({key: material[key] for key in expected}, expected)
+
+    def assert_native_segment_fields(self, segment, custom=None):
+        expected = {
+            "common_keyframes": [], "keyframe_refs": [], "enable_adjust": True,
+            "enable_color_correct_adjust": False, "enable_color_curves": True,
+            "enable_color_match_adjust": False, "enable_color_wheels": True, "enable_lut": True,
+            "enable_smart_color_adjust": False, "hdr_settings": {"intensity": 1.0, "mode": 1, "nits": 1000},
+            "is_tone_modify": False, "last_nonzero_volume": 1.0, "reverse": False,
+            "track_attribute": 0, "track_render_index": 0, "uniform_scale": {"on": True, "value": 1.0},
+        }
+        expected.update(custom or {})
+        self.assertEqual({key: segment[key] for key in expected}, expected)
 
     def test_unencrypted_bom_and_reject_encrypted(self):
         self.draft_path.write_text("\ufeff  \n" + json.dumps(self.draft), encoding="utf-8")
@@ -309,9 +347,12 @@ class DraftComposeTests(unittest.TestCase):
         track = draft["tracks"][-1]
         self.assertEqual(track["attribute"], 0)
         self.assertEqual(track["flag"], 0)
+        videos = {video["id"]: video for video in draft["materials"]["videos"]}
         speed_ids = {s["id"] for s in draft["materials"]["speeds"]}
         seen = set()
         for seg in track["segments"]:
+            self.assert_native_segment_fields(seg)
+            self.assert_native_video_fields(videos[seg["material_id"]])
             self.assertEqual(seg["clip"]["scale"], {"x": 1.0, "y": 1.0})
             self.assertEqual(seg["clip"]["transform"], {"x": 0.0, "y": 0.0})
             self.assertTrue(seg["enable_adjust"])
@@ -322,26 +363,253 @@ class DraftComposeTests(unittest.TestCase):
             seen.add(sp_id)
 
     def test_repair_editable_backfills_missing_clip_and_dedupes_shared_speeds(self):
-        shared_speed = {"id": "SHARED_SP", "mode": 0, "speed": 1.0, "type": "speed", "curve_speed": None}
+        shared_speed = {"id": "SHARED_SP", "mode": 1, "speed": 1.25, "type": "speed",
+                        "curve_speed": {"speed_points": [{"speed": 1.5}]}, "custom": "保留"}
         self.draft["materials"]["speeds"] = [shared_speed]
-        self.draft["tracks"][0]["segments"][0]["extra_material_refs"] = ["SHARED_SP"]
-        self.draft["tracks"][0]["segments"][1]["extra_material_refs"] = ["SHARED_SP"]
+        track = self.draft["tracks"][0]
+        track["flag"] = 2
+        first, second = track["segments"]
+        first.update(extra_material_refs=["SHARED_SP"], clip={"scale": {"x": 0.7}},
+                     uniform_scale={"value": 0.8}, reverse=True, enable_adjust=False,
+                     common_keyframes=[{"id": "保留"}])
+        second["extra_material_refs"] = ["effect", "SHARED_SP", "SHARED_SP"]
+        self.draft["materials"]["videos"][0].update(check_flag=43, width=720, height=0)
+        self.draft["materials"]["videos"].append({"id": "unused", "path": "voice.mp4", "width": -1})
         self.write_draft()
         res1 = repair_editable(self.draft_path)
         self.assertTrue(res1["ok"])
         self.assertEqual(res1["fixed_tracks"], 1)
         self.assertEqual(res1["fixed_clips"], 2)
         self.assertEqual(res1["deduped_speeds"], 1)
-        self.assertEqual(res1["fixed_video_dims"], 1)
+        self.assertEqual(res1["fixed_video_dims"], 2)
+        self.assertEqual(res1["fixed_material_flags"], 2)
+        self.assertEqual(res1["fixed_segment_fields"], 2)
         repaired = assert_unencrypted_draft(self.draft_path)
-        refs0 = repaired["tracks"][0]["segments"][0]["extra_material_refs"]
-        refs1 = repaired["tracks"][0]["segments"][1]["extra_material_refs"]
-        self.assertNotEqual(refs0[0], refs1[0])
-        # Second pass is idempotent
+        track = repaired["tracks"][0]
+        self.assertEqual(track["flag"], 2)
+        first, second = track["segments"]
+        self.assertEqual(first["clip"]["scale"], {"x": 0.7, "y": 1.0})
+        self.assert_native_segment_fields(first, {"uniform_scale": {"on": True, "value": 0.8},
+                                                   "reverse": True, "enable_adjust": False,
+                                                   "common_keyframes": [{"id": "保留"}]})
+        self.assert_native_segment_fields(second)
+        video, unused = repaired["materials"]["videos"]
+        self.assert_native_video_fields(video, {"check_flag": 43, "width": 720})
+        self.assert_native_video_fields(unused)
+        original, cloned = repaired["materials"]["speeds"]
+        self.assertNotEqual(original["id"], cloned["id"])
+        self.assertEqual(original, shared_speed)
+        self.assertEqual({**cloned, "id": original["id"]}, original)
+        self.assertEqual(first["extra_material_refs"], [original["id"]])
+        self.assertEqual(second["extra_material_refs"], ["effect", cloned["id"]])
         res2 = repair_editable(self.draft_path)
-        self.assertEqual(res2["fixed_clips"], 0)
-        self.assertEqual(res2["fixed_speeds"], 0)
-        self.assertEqual(res2["deduped_speeds"], 0)
+        self.assertTrue(all(value == 0 for key, value in res2.items()
+                            if key.startswith("fixed_") or key == "deduped_speeds"))
+        self.assertEqual(res2["sha256"], res1["sha256"])
+
+    def test_clean_subtitles_maps_styles_across_deleted_and_collapsed_characters(self):
+        text = "，第一个,吐到。，\n。每天一个蛋，  一杯奶、"
+        payload = {"text": text, "language": "zh", "styles": [
+            {"range": [1, 4], "name": "第一个"},
+            {"range": [5, 7], "name": "吐到"},
+            {"range": [19, 22], "name": "一杯奶"},
+            {"range": [-20, 99], "name": "整段"},
+            {"range": [7, 9], "name": "尾标点"},
+            {"range": [17, 19], "name": "额外空格"},
+            {"range": [7, 2], "name": "反向范围"},
+        ]}
+        self.draft["materials"]["texts"] = [
+            {"content": json.dumps(payload, ensure_ascii=False)},
+            {"content": "、每天一个蛋,一杯奶。 \r\n，，。"},
+            {"content": json.dumps({"text": "，、。", "styles": [{"range": [0, 3]}]})},
+            {"content": json.dumps({"text": "，😀，好", "styles": [{"range": [3, 4]}]})},
+            {"content": '{"custom": [1, 2]}'},
+            {"content": "原样"},
+        ]
+        self.write_draft()
+        result = clean_subtitles(self.draft_path)
+        self.assertEqual(result, {"ok": True, "cleaned_texts": 4, "removed_commas": 10,
+                                  "sha256": verify_draft(self.draft_path)["sha256"]})
+        rows = assert_unencrypted_draft(self.draft_path)["materials"]["texts"]
+        cleaned = json.loads(rows[0]["content"])
+        self.assertEqual(cleaned["text"], "第一个 吐到\n每天一个蛋 一杯奶")
+        self.assertEqual(cleaned["language"], "zh")
+        self.assertEqual(cleaned["styles"], [
+            {"range": [0, 3], "name": "第一个"},
+            {"range": [4, 6], "name": "吐到"},
+            {"range": [13, 16], "name": "一杯奶"},
+            {"range": [0, 16], "name": "整段"},
+        ])
+        self.assertEqual(rows[1]["content"], "每天一个蛋 一杯奶\r\n")
+        self.assertEqual(json.loads(rows[2]["content"]), {"text": "", "styles": []})
+        self.assertEqual(json.loads(rows[3]["content"]), {"text": "😀 好", "styles": [{"range": [2, 3]}]})
+        self.assertEqual(rows[4:], self.draft["materials"]["texts"][4:])
+        self.assertEqual(clean_subtitles(self.draft_path),
+                         {**result, "cleaned_texts": 0, "removed_commas": 0})
+
+    def test_clean_subtitles_cli_with_out_keeps_relative_media_resolvable(self):
+        self.draft["materials"]["texts"] = [{"content": "甲,乙"}]
+        self.write_draft()
+        original = self.draft_path.read_bytes()
+        out = self.root / "other" / "clean.json"
+        result = self.run_cli("clean-subtitles", self.draft_path, "--out", out)
+        self.assertEqual(result["cleaned_texts"], 1)
+        self.assertEqual(result["removed_commas"], 1)
+        self.assertEqual(self.draft_path.read_bytes(), original)
+        self.assertEqual(json.loads(out.read_bytes())["materials"]["texts"], [{"content": "甲 乙"}])
+        self.assertTrue(verify_draft(out)["ok"])
+
+    def test_clean_subtitles_failed_validation_keeps_original_file(self):
+        self.draft["materials"]["texts"] = [{"content": "甲，乙"}]
+        self.write_draft()
+        original = self.draft_path.read_bytes()
+        (self.source / "voice.mp4").unlink()
+        before = set(self.source.iterdir())
+        with self.assertRaisesRegex(ValueError, "字幕清理后草稿校验失败"):
+            clean_subtitles(self.draft_path)
+        self.assertEqual(self.draft_path.read_bytes(), original)
+        self.assertEqual(set(self.source.iterdir()), before)
+
+    def test_pack_draft_classifies_referenced_media_and_uses_one_copy_per_source(self):
+        batch = self.root / "batch"
+        for group in ("a", "b"):
+            (batch / group).mkdir(parents=True)
+        tracks = self.draft["tracks"]
+        videos = self.draft["materials"]["videos"]
+
+        def add_video(mid, name, source, *, managed=False, local_only=False):
+            row = {"id": mid}
+            if local_only:
+                row["local_path"] = str(source)
+            else:
+                row["path"] = str(source)
+            videos.append(row)
+            tracks.append({"type": "video", "name": name, "hunyuan_icon_managed": managed,
+                           "segments": [{"material_id": mid, "volume": 0, "render_index": 10,
+                                         "target_timerange": {"start": 100_000, "duration": 200_000}}]})
+
+        # The first track is deliberately an overlay, and both same-name files carry different bytes.
+        for mid, name, group, filename, options in (
+            ("shot-a", "AI空镜 1", "a", "same.mp4", {}),
+            ("shot-b", "Overlay 2", "b", "same.mp4", {"local_only": True}),
+            ("text", "纯文字排版 overlay", "a", "text.mp4", {}),
+            ("icon", "改过名的混元轨", "b", "icon.png", {"managed": True}),
+            ("chapter", "章节进度条", "b", "chapter.mp4", {}),
+            ("name", "医生人名条", "a", "name.png", {}),
+            ("other", "手动贴图", "a", "other.png", {}),
+        ):
+            media = batch / group / filename
+            media.write_bytes(mid.encode("utf-8"))
+            if mid == "shot-b":
+                media = Path("../batch/b/same.mp4")
+            add_video(mid, name, media, **options)
+        add_video("reuse", "AI空镜 3", Path("voice.mp4"))
+        tracks.insert(0, tracks.pop(1))
+        garbage = batch / "garbage.mp4"
+        garbage.write_bytes(b"unused")
+        videos.append({"id": "unused", "path": str(garbage)})
+        (self.source / "unlisted.mp4").write_bytes(b"unlisted")
+        self.draft["materials"]["audios"].append({"id": "sfx", "path": "voice.wav",
+                                                  "local_path": "old-location.wav"})
+        extra = batch / "effect.wav"
+        extra.write_bytes(b"extra")
+        self.draft["materials"]["audios"].append({"id": "effect", "path": str(extra)})
+        tracks.append({"type": "audio", "segments": [{"material_id": "sfx", "extra_material_refs": ["effect"]}]})
+        self.draft["materials"]["texts"] = [{"content": "第一个,吐到"}]
+        self.write_draft()
+        doc = b'{"draft_name":"source","kept":true}\n'
+        (self.source / "draft_meta_info.json").write_bytes(doc)
+        (self.source / "draft_info.json").write_bytes(b"stale")
+        before = self.draft_path.read_bytes()
+
+        out = self.root / "packed"
+        result = pack_draft(self.draft_path, out)
+        self.assertEqual(self.draft_path.read_bytes(), before)
+        self.assertEqual((self.source / "draft_info.json").read_bytes(), b"stale")
+        self.assertEqual(result["files_by_category"], {
+            "01_口播": 1, "02_AI空镜": 2, "03_纯文字排版": 1, "04_混元图标": 1,
+            "05_章节进度条": 1, "06_人名条": 1, "07_音效": 2, "08_其他素材": 1,
+        })
+        self.assertEqual(result["cleaned_texts"], 1)
+        self.assertEqual(result["removed_commas"], 1)
+        self.assertGreater(result["repair_stats"]["fixed_segment_fields"], 0)
+        self.assertEqual((out / "draft_meta_info.json").read_bytes(), doc)
+        content = out / "draft_content.json"
+        raw = content.read_bytes()
+        self.assertEqual((out / "draft_info.json").read_bytes(), raw)
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
+        self.assertNotIn(b"\r\n", raw)
+        self.assertEqual(result["sha256"], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(json.loads(raw)["materials"]["texts"], [{"content": "第一个 吐到"}])
+
+        materials = json.loads(raw)["materials"]
+        packed = {row["id"]: row for kind in ("videos", "audios") for row in materials[kind]}
+        self.assertEqual(set(packed), {"video1", "shot-a", "shot-b", "text", "icon", "chapter",
+                                       "name", "other", "reuse", "sfx", "effect"})
+        for mid, category in (
+            ("video1", "01_口播"), ("reuse", "01_口播"), ("shot-a", "02_AI空镜"), ("shot-b", "02_AI空镜"),
+            ("text", "03_纯文字排版"), ("icon", "04_混元图标"), ("chapter", "05_章节进度条"),
+            ("name", "06_人名条"), ("sfx", "07_音效"), ("effect", "07_音效"), ("other", "08_其他素材"),
+        ):
+            self.assertEqual(Path(packed[mid]["path"]).parent, out.resolve() / "Resources" / category)
+        self.assertEqual(packed["video1"]["path"], packed["reuse"]["path"])
+        for mid in ("shot-a", "shot-b"):
+            self.assertEqual(Path(packed[mid]["path"]).read_bytes(), mid.encode("utf-8"))
+        for mid in ("shot-b", "sfx"):
+            self.assertEqual(packed[mid]["local_path"], packed[mid]["path"])
+        copied = [path for path in (out.resolve() / "Resources").rglob("*") if path.is_file()]
+        self.assertEqual(set(copied), {Path(row["path"]) for row in packed.values()})
+        self.assertEqual(result["total_bytes"], sum(path.stat().st_size for path in copied))
+        shutil.rmtree(batch)
+        shutil.rmtree(self.source)
+        self.assertTrue(verify_draft(content)["ok"])
+
+    def test_pack_draft_cli_switches_and_staging_cleanup(self):
+        self.draft["materials"]["texts"] = [{"content": "甲,乙"}]
+        self.write_draft()
+        out = self.root / "minimal"
+        result = self.run_cli("pack-draft", self.draft_path, "--out-dir", out,
+                              "--no-clean-subtitles", "--no-repair-editable", "--no-sync-draft-info")
+        content = out / "draft_content.json"
+        self.assertEqual(result["repair_stats"], {})
+        self.assertEqual(result["cleaned_texts"], 0)
+        self.assertTrue(verify_draft(content)["ok"])
+        self.assertFalse((out / "draft_info.json").exists())
+        materials = assert_unencrypted_draft(content)["materials"]
+        self.assertNotIn("check_flag", materials["videos"][0])
+        self.assertEqual(materials["texts"], [{"content": "甲,乙"}])
+        for blocked in (out, self.source, self.source / "inside"):
+            with self.subTest(blocked=blocked), self.assertRaisesRegex(ValueError, "新的独立目录"):
+                pack_draft(self.draft_path, blocked)
+        self.assertFalse((self.source / "inside").exists())
+        before = set(self.root.iterdir())
+        with patch("draft_compose.shutil.copyfile", side_effect=OSError("复制失败")):
+            with self.assertRaisesRegex(OSError, "复制失败"):
+                pack_draft(self.draft_path, self.root / "failed")
+        self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_pack_draft_removes_output_if_final_verification_fails(self):
+        out = self.root / "rejected"
+
+        def fail_published_draft(path, base_dir=None):
+            if path.parent == out.resolve():
+                return {"ok": False, "problems": ["发布后素材校验失败"]}
+            return verify_draft(path, base_dir)
+
+        with patch("draft_compose.verify_draft", side_effect=fail_published_draft):
+            with self.assertRaisesRegex(ValueError, "发布后素材校验失败"):
+                pack_draft(self.draft_path, out)
+        self.assertEqual(set(self.root.iterdir()), {self.source})
+
+    def test_pack_draft_rejects_encrypted_or_invalid_source(self):
+        out = self.root / "packed"
+        (self.source / "voice.mp4").unlink()
+        with self.assertRaisesRegex(ValueError, "源草稿校验失败"):
+            pack_draft(self.draft_path, out)
+        self.draft_path.write_bytes(b"encrypted")
+        with self.assertRaisesRegex(ValueError, "草稿不是未加密 JSON"):
+            pack_draft(self.draft_path, out)
+        self.assertEqual(set(self.root.iterdir()), {self.source})
 
 
 if __name__ == "__main__":
