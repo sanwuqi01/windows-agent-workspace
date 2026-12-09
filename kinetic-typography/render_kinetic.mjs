@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /**
- * Cross-platform (macOS + Win 11) Multi-Directional Pure Kinetic Typography Renderer (v5).
- * Default output: Lightweight Pure-Black (#000000) H.264 MP4 (yuv420p) for Jianying Screen (滤色) blend mode.
- *   - ~0.4–0.8 MB per beat (60–100x smaller than ProRes 4444 MOV, 100% hardware-decoded in Jianying Win)
- *   - Zero ProRes alpha-channel decoding bugs (no bloated solid yellow halos or muddy dark bleed)
- *   - Optional `--alpha-mov` retains legacy ProRes 4444 .mov output if explicitly requested.
+ * Cross-platform (macOS + Win 11) Multi-Directional Pure Kinetic Typography Renderer (v6).
+ * Default output: Lossless Transparent QuickTime PNG MOV (`-c:v png -pix_fmt rgba`).
+ *   - 100% native RGBA Straight-Alpha frames (identical decode semantics to transparent PNGs in Jianying Win/Mac)
+ *   - Zero ProRes 4444 alpha-premultiply bloat (no solid yellow blobs, no muddy dark halos, no proxy blur)
+ *   - Drop straight onto Jianying timeline in Normal blend mode (no manual Screen mode required)
+ *   - Optional `--black-mp4` outputs lightweight black-BG H.264 MP4 for Screen blend; `--prores-mov` outputs ProRes 4444.
  *
  * Usage:
- *   node render_kinetic.mjs <plan.json> <output_dir> [--per-beat] [--preview] [--alpha-mov]
+ *   node render_kinetic.mjs <plan.json> <output_dir> [--per-beat] [--preview] [--black-mp4] [--prores-mov]
  */
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -20,12 +21,14 @@ const HEIGHT = 1920;
 const args = process.argv.slice(2);
 const wantPreview = args.includes('--preview');
 const perBeat = args.includes('--per-beat');
-const alphaMovMode = args.includes('--alpha-mov');
+const blackMp4Mode = args.includes('--black-mp4');
+const proresMovMode = !blackMp4Mode && args.includes('--prores-mov');
+const alphaMovMode = !blackMp4Mode;
 const positional = args.filter((a) => !a.startsWith('--'));
 const [planPath, outDir] = positional;
 
 if (!planPath || !outDir) {
-  console.error('Usage: node render_kinetic.mjs <plan.json> <output_dir> [--per-beat] [--preview] [--alpha-mov]');
+  console.error('Usage: node render_kinetic.mjs <plan.json> <output_dir> [--per-beat] [--preview] [--black-mp4] [--prores-mov]');
   process.exit(1);
 }
 
@@ -255,8 +258,8 @@ function buildHtml(beatsWithSchedule) {
   }
   #stage { position: relative; width: ${WIDTH}px; height: ${HEIGHT}px; background: ${alphaMovMode ? 'transparent' : '#000000'}; }
   .beat { position: absolute; inset: 0; opacity: 0; }
-  .sh-hard { text-shadow: ${alphaMovMode ? '0 6px 18px rgba(0, 0, 0, 0.65), 0 2px 4px rgba(0, 0, 0, 0.55)' : 'none'}; }
-  .sh-soft { text-shadow: ${alphaMovMode ? '0 4px 12px rgba(0, 0, 0, 0.42)' : 'none'}; }
+  .sh-hard { text-shadow: ${alphaMovMode ? '0 2px 6px rgba(0, 0, 0, 0.45)' : 'none'}; }
+  .sh-soft { text-shadow: ${alphaMovMode ? '0 2px 4px rgba(0, 0, 0, 0.32)' : 'none'}; }
   /* Generous safe padding box prevents clip-path from EVER slicing descenders (g/μ/y), italic overhang, or drop shadows */
   .safe-box { padding: 28px 52px 40px 28px; margin: -28px -52px -40px -28px; overflow: visible; }
 
@@ -280,7 +283,7 @@ function buildHtml(beatsWithSchedule) {
   .ve-right-box { position: absolute; left: 262px; top: 315px; width: 750px; display: flex; flex-direction: column; align-items: flex-start; gap: 22px; }
   .ve-cursor-row { display: inline-flex; align-items: center; white-space: nowrap; }
   .ve-cursor-text { font-weight: 900; font-size: 82px; line-height: 1.32; color: #FFFFFF; letter-spacing: 0.05em; }
-  .ve-cursor-bar { display: inline-block; width: 12px; height: 80px; background: ${ACCENT}; margin-left: 10px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5); }
+  .ve-cursor-bar { display: inline-block; width: 12px; height: 80px; background: ${ACCENT}; margin-left: 10px; box-shadow: ${alphaMovMode ? '0 2px 6px rgba(0, 0, 0, 0.35)' : 'none'}; }
   .ve-sub { font-weight: 300; font-size: 44px; line-height: 1.32; color: rgba(255, 255, 255, 0.84); letter-spacing: 0.22em; padding-left: 4px; white-space: nowrap; }
 
   /* LAYOUT 4: surround_scatter */
@@ -545,22 +548,31 @@ async function renderClip(cdp, beatsWithSchedule, durationS, outMovPath, kfPngPa
     }
   }
 
-  const ffmpegArgs = alphaMovMode
+  const ffmpegArgs = blackMp4Mode
     ? [
-        '-y', '-framerate', String(FPS),
-        '-i', path.join(framesDir, 'frame_%04d.png'),
-        '-c:v', 'prores_ks', '-profile:v', '4444', '-pix_fmt', 'yuva444p10le',
-        '-alpha_bits', '8',
-        outMovPath,
-      ]
-    : [
         '-y', '-framerate', String(FPS),
         '-i', path.join(framesDir, 'frame_%04d.png'),
         '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '18', '-preset', 'medium',
         '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
         '-movflags', '+faststart',
         outMovPath,
-      ];
+      ]
+    : proresMovMode
+      ? [
+          '-y', '-framerate', String(FPS),
+          '-i', path.join(framesDir, 'frame_%04d.png'),
+          '-c:v', 'prores_ks', '-profile:v', '4444', '-vendor', 'apl0',
+          '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16', '-qscale:v', '4',
+          '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+          outMovPath,
+        ]
+      : [
+          '-y', '-framerate', String(FPS),
+          '-i', path.join(framesDir, 'frame_%04d.png'),
+          '-c:v', 'png', '-pix_fmt', 'rgba',
+          '-movflags', '+faststart',
+          outMovPath,
+        ];
   execFileSync(FFMPEG_BIN, ffmpegArgs, { stdio: 'pipe' });
 
   await safeRmDir(framesDir);
@@ -637,15 +649,15 @@ async function main() {
       cdp.close();
       const manifestPath = path.join(resolvedOut, 'kinetic_manifest.json');
       const manifest = {
-        schema_version: 5,
+        schema_version: 6,
         accent_color: ACCENT,
         pace_multiplier: PACE,
         fps: FPS,
         width: WIDTH,
         height: HEIGHT,
-        codec: alphaMovMode ? 'prores_4444' : 'h264',
-        pixel_format: alphaMovMode ? 'yuva444p10le' : 'yuv420p',
-        blend_mode: alphaMovMode ? 'normal' : 'screen',
+        codec: blackMp4Mode ? 'h264' : proresMovMode ? 'prores_4444' : 'png',
+        pixel_format: blackMp4Mode ? 'yuv420p' : proresMovMode ? 'yuva444p10le' : 'rgba',
+        blend_mode: blackMp4Mode ? 'screen' : 'normal',
         clips,
         sfx_events: sfxEvents,
       };
@@ -653,7 +665,10 @@ async function main() {
       console.log('KINETIC_PER_BEAT_OK', manifestPath);
     } else {
       const durationS = Number(plan.duration_s || Math.max(...enrichedBeats.map((b) => b.start_s + b.duration_s)));
-      const outFile = path.join(resolvedOut, alphaMovMode ? 'kinetic_alpha_prores4444.mov' : 'kinetic_screen_h264.mp4');
+      const outFile = path.join(
+        resolvedOut,
+        blackMp4Mode ? 'kinetic_screen_h264.mp4' : proresMovMode ? 'kinetic_alpha_prores4444.mov' : 'kinetic_alpha_png.mov',
+      );
       await renderClip(cdp, enrichedBeats, durationS, outFile, null);
       cdp.close();
       console.log('KINETIC_OK', outFile);
