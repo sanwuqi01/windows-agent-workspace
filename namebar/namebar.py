@@ -373,7 +373,7 @@ def write_render(image: Image.Image, target: Path, *, crop: bool = False) -> Non
         image = image.crop(image.getchannel("A").getbbox())
 
     def write(staged: Path) -> None:
-        image.save(staged, format="PNG")
+        image.save(staged, format="PNG", compress_level=1)
         validate_png(staged)
 
     publish_external_file(target, write)
@@ -390,7 +390,7 @@ def write_preview(image: Image.Image, background: Path, target: Path) -> None:
 
     def write(staged: Path) -> None:
         if suffix == ".png":
-            canvas.save(staged, format="PNG")
+            canvas.save(staged, format="PNG", compress_level=1)
             validate_png(staged)
         else:
             matte = Image.new("RGBA", canvas.size, "#FFFFFF")

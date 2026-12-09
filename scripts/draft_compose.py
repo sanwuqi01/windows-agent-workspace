@@ -6,6 +6,7 @@ This script only handles unencrypted JSON drafts and never opens Jianying.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import hashlib
 import json
@@ -37,8 +38,10 @@ def assert_unencrypted_draft(draft_content_path: str | Path) -> dict:
 def assert_jianying_closed(skip_check: bool = False) -> None:
     if skip_check or os.name != "nt":
         return
-    result = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True,
-                            text=True, encoding="utf-8", errors="replace", check=True)
+    result = subprocess.run(
+        ["tasklist", "/FI", "IMAGENAME eq JianyingPro.exe", "/FO", "CSV", "/NH"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
+    )
     names = [line.split(',')[0].strip('"').lower() for line in result.stdout.splitlines()]
     if "jianyingpro.exe" in names:
         raise RuntimeError("剪映仍在运行，请完全退出后再写草稿")
@@ -162,11 +165,7 @@ def _video_timeline(video_tracks, problems):
     return end, label
 
 
-def verify_draft(path: str | Path, base_dir: str | Path | None = None) -> dict:
-    path = Path(path)
-    raw = path.read_bytes()
-    draft = parse_draft(raw, path)
-    base = Path(base_dir) if base_dir else path.parent
+def _verify_draft_data(draft: dict, raw: bytes, base: Path) -> dict:
     problems = []
     tracks = draft.get("tracks")
     if not isinstance(tracks, list):
@@ -180,22 +179,36 @@ def verify_draft(path: str | Path, base_dir: str | Path | None = None) -> dict:
     materials = draft.get("materials") or {}
     if main and not (isinstance(materials, dict) and isinstance(materials.get("videos"), list) and materials["videos"]):
         problems.append("materials.videos 缺少主轨素材")
+    file_exists_cache: dict[Path, bool] = {}
+    ids_by_kind: dict[str, set] = {}
     for kind in ("videos", "audios"):
         rows = materials.get(kind, []) if isinstance(materials, dict) else []
         if not isinstance(rows, list):
             problems.append(f"materials.{kind} 格式无效")
+            ids_by_kind[kind] = set()
             continue
+        ids = set()
         for i, row in enumerate(rows):
+            if isinstance(row, dict) and row.get("id"):
+                ids.add(row["id"])
             value = _material_path(row) if isinstance(row, dict) else None
-            if not isinstance(value, str) or not value or not _resolve_material(value, base).is_file():
+            if not isinstance(value, str) or not value:
                 problems.append(f"materials.{kind}[{i}] 路径不存在：{value}")
+                continue
+            resolved = _resolve_material(value, base)
+            exists = file_exists_cache.get(resolved)
+            if exists is None:
+                exists = resolved.is_file()
+                file_exists_cache[resolved] = exists
+            if not exists:
+                problems.append(f"materials.{kind}[{i}] 路径不存在：{value}")
+        ids_by_kind[kind] = ids
     if isinstance(materials, dict):
         for track in tracks:
             if not isinstance(track, dict) or track.get("type") not in {"video", "audio"}:
                 continue
             kind = "videos" if track["type"] == "video" else "audios"
-            rows = materials.get(kind, [])
-            ids = {r.get("id") for r in rows if isinstance(r, dict) and r.get("id")} if isinstance(rows, list) else set()
+            ids = ids_by_kind[kind]
             if not isinstance(track.get("segments"), list):
                 problems.append(f"{track['type']} 轨缺少片段列表")
                 continue
@@ -210,6 +223,14 @@ def verify_draft(path: str | Path, base_dir: str | Path | None = None) -> dict:
         problems.append(f"总时长不符：声明 {declared}，{timeline_label} {end}")
     return {"ok": not problems, "problems": problems, "duration_us": end,
             "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def verify_draft(path: str | Path, base_dir: str | Path | None = None) -> dict:
+    path = Path(path)
+    raw = path.read_bytes()
+    draft = parse_draft(raw, path)
+    base = Path(base_dir) if base_dir else path.parent
+    return _verify_draft_data(draft, raw, base)
 
 
 _CLIP_DEFAULTS = {
@@ -395,18 +416,9 @@ def repair_editable(draft_path: str | Path, out_path: str | Path | None = None,
     return {"ok": True, "path": str(dst), **stats, "sha256": verified["sha256"]}
 
 
-def overlay(draft_path: str | Path, clips_path: str | Path, out: str | Path,
-            track_name: str = "空镜", skip_process_check: bool = False, *, render_index: int | None = None) -> dict:
-    if render_index is not None and type(render_index) is not int:
-        raise ValueError("render_index 必须为整数")
-    assert_jianying_closed(skip_process_check)
-    draft_path, out = Path(draft_path).resolve(), Path(out).resolve()
-    draft = assert_unencrypted_draft(draft_path)
-    source_dir = draft_path.parent
-    if out.exists() or out == source_dir or source_dir in out.parents:
-        raise ValueError("输出目录必须是新的独立目录")
-    clips_path = Path(clips_path).resolve()
-    clips = json.loads(clips_path.read_text(encoding="utf-8-sig"))
+def _load_overlay_entries(clips_path: str | Path) -> list[tuple[Path, int, int, str]]:
+    resolved_clips = Path(clips_path).resolve()
+    clips = json.loads(resolved_clips.read_text(encoding="utf-8-sig"))
     if not isinstance(clips, list) or not clips:
         raise ValueError("clips 必须是非空数组")
     entries = []
@@ -414,7 +426,7 @@ def overlay(draft_path: str | Path, clips_path: str | Path, out: str | Path,
         if not isinstance(clip, dict):
             raise ValueError("每条 clip 必须是对象")
         media = Path(clip["path"]).expanduser()
-        media = (media if media.is_absolute() else clips_path.parent / media).resolve()
+        media = (media if media.is_absolute() else resolved_clips.parent / media).resolve()
         start = round(float(clip["start_sec"]) * 1_000_000)
         duration = round(float(clip["duration_sec"]) * 1_000_000)
         if not media.is_file() or start < 0 or duration <= 0:
@@ -424,11 +436,10 @@ def overlay(draft_path: str | Path, clips_path: str | Path, out: str | Path,
     for previous, following in zip(entries, entries[1:]):
         if following[1] < previous[1] + previous[2]:
             raise ValueError("空镜片段重叠")
-    original = verify_draft(draft_path)
-    if not original["ok"]:
-        raise ValueError("源草稿校验失败：" + "; ".join(original["problems"]))
-    if any(s + d > original["duration_us"] for _, s, d, _ in entries):
-        raise ValueError("空镜超过主轨总时长")
+    return entries
+
+
+def _rebase_external_relative_media(draft: dict, source_dir: Path) -> None:
     # Internal relative media move with the draft. External relative media must
     # continue to point at the same file after the copy changes directory.
     for kind in ("videos", "audios"):
@@ -439,6 +450,15 @@ def overlay(draft_path: str | Path, clips_path: str | Path, out: str | Path,
                     resolved = (source_dir / value).resolve()
                     if not resolved.is_relative_to(source_dir):
                         material[field] = str(resolved)
+
+
+def _append_overlay_track(
+    draft: dict,
+    entries: list[tuple[Path, int, int, str]],
+    *,
+    track_name: str,
+    render_index: int | None,
+) -> None:
     tracks = draft["tracks"]
     materials_root = draft.setdefault("materials", {})
     materials = materials_root.setdefault("videos", [])
@@ -465,19 +485,76 @@ def overlay(draft_path: str | Path, clips_path: str | Path, out: str | Path,
     tracks.append({"id": uuid.uuid4().hex.upper(), "type": "video", "name": track_name,
                    "attribute": 0, "flag": 0,
                    "draft_compose_source": "overlay", "segments": segments})
+
+
+def _parse_layer_spec(spec: str) -> tuple[Path, int, str]:
+    """Parse '<clips.json>:<render_index>[:<track_name>]' safely even with Windows drive letters."""
+    parts3 = spec.rsplit(":", 2)
+    if len(parts3) == 3 and parts3[0] and parts3[2] and re.fullmatch(r"-?\d+", parts3[1]):
+        return Path(parts3[0]), int(parts3[1]), parts3[2]
+    parts2 = spec.rsplit(":", 1)
+    if len(parts2) == 2 and parts2[0] and re.fullmatch(r"-?\d+", parts2[1]):
+        return Path(parts2[0]), int(parts2[1]), "空镜"
+    raise ValueError(f"--layer 格式无效，应为 <clips.json>:<render_index>[:<track_name>]：{spec}")
+
+
+def compose_overlays(
+    draft_path: str | Path,
+    layers: list[tuple[str | Path, int | None, str]],
+    out: str | Path,
+    skip_process_check: bool = False,
+) -> dict:
+    """Apply multiple overlay tracks in-memory in ascending render_index order with a single disk copy."""
+    if not layers:
+        raise ValueError("layers 必须是非空列表")
+    for _, render_index, _ in layers:
+        if render_index is not None and type(render_index) is not int:
+            raise ValueError("render_index 必须为整数")
+    assert_jianying_closed(skip_process_check)
+    draft_path, out = Path(draft_path).resolve(), Path(out).resolve()
+    raw = draft_path.read_bytes()
+    draft = parse_draft(raw, draft_path)
+    source_dir = draft_path.parent
+    if out.exists() or out == source_dir or source_dir in out.parents:
+        raise ValueError("输出目录必须是新的独立目录")
+
+    original = _verify_draft_data(draft, raw, source_dir)
+    if not original["ok"]:
+        raise ValueError("源草稿校验失败：" + "; ".join(original["problems"]))
+
+    prepared = []
+    for idx, (clips_path, render_index, track_name) in enumerate(layers):
+        entries = _load_overlay_entries(clips_path)
+        if any(s + d > original["duration_us"] for _, s, d, _ in entries):
+            raise ValueError("空镜超过主轨总时长")
+        prepared.append((idx, render_index, track_name, entries))
+
+    # Stable bottom-to-top sort: explicit integer layers ordered ascending, None appended in input order.
+    prepared.sort(key=lambda item: (item[1] is None, item[1] if item[1] is not None else 0, item[0]))
+    _rebase_external_relative_media(draft, source_dir)
+    for _, render_index, track_name, entries in prepared:
+        _append_overlay_track(draft, entries, track_name=track_name, render_index=render_index)
+
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".draft-compose-", dir=out.parent) as staging:
         staged = Path(staging) / "draft"
         shutil.copytree(source_dir, staged)
         target = staged / draft_path.name
-        target.write_text(json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
-        result = verify_draft(target, staged)
+        rendered_bytes = json.dumps(draft, ensure_ascii=False, indent=2).encode("utf-8")
+        target.write_bytes(rendered_bytes)
+        result = _verify_draft_data(draft, rendered_bytes, staged)
         if not result["ok"]:
             raise ValueError("输出草稿校验失败：" + "; ".join(result["problems"]))
         if out.exists():
             raise ValueError("输出目录已存在")
         staged.rename(out)
         return result
+
+
+def overlay(draft_path: str | Path, clips_path: str | Path, out: str | Path,
+            track_name: str = "空镜", skip_process_check: bool = False, *, render_index: int | None = None) -> dict:
+    return compose_overlays(draft_path, [(clips_path, render_index, track_name)], out,
+                            skip_process_check=skip_process_check)
 
 
 def _clean_subtitle_text(text: str) -> tuple[str, list[int]]:
@@ -693,8 +770,11 @@ def pack_draft(draft_path: str | Path, out_dir: str | Path, *,
     out = requested.resolve()
     if requested.is_symlink() or out.exists() or out == src.parent or out.is_relative_to(src.parent):
         raise ValueError("打包输出目录必须是新的独立目录，且不能位于源草稿目录内")
-    draft = assert_unencrypted_draft(src)
-    _require_valid_draft(src, "源草稿校验失败")
+    raw = src.read_bytes()
+    draft = parse_draft(raw, src)
+    src_check = _verify_draft_data(draft, raw, src.parent)
+    if not src_check["ok"]:
+        raise ValueError("源草稿校验失败：" + "; ".join(src_check["problems"]))
     rows, categories = _pack_media(draft, src.parent)
     repair_stats = _repair_editable(draft) if repair_editable else {}
     subtitle_stats = _clean_subtitles(draft) if clean_subtitles else {"cleaned_texts": 0, "removed_commas": 0}
@@ -710,6 +790,7 @@ def pack_draft(draft_path: str | Path, out_dir: str | Path, *,
         resources.mkdir(parents=True)
         destinations = {}
         used_paths = set()
+        copy_jobs: list[tuple[Path, Path, str]] = []
         for source, category in sorted(categories.items(), key=lambda item: (item[1], str(item[0]))):
             directory = resources / category
             directory.mkdir(exist_ok=True)
@@ -718,9 +799,20 @@ def pack_draft(draft_path: str | Path, out_dir: str | Path, *,
             while str(destination).casefold() in used_paths or destination.exists():
                 destination = directory / f"{number}_{source.name}"
                 number += 1
-            shutil.copyfile(source, destination)
             used_paths.add(str(destination).casefold())
             destinations[source] = destination.relative_to(staged)
+            copy_jobs.append((source, destination, category))
+
+        if len(copy_jobs) > 1:
+            with ThreadPoolExecutor(max_workers=min(4, len(copy_jobs))) as pool:
+                futures = [pool.submit(shutil.copyfile, src_f, dst_f) for src_f, dst_f, _ in copy_jobs]
+                for fut in futures:
+                    fut.result()
+        else:
+            for src_f, dst_f, _ in copy_jobs:
+                shutil.copyfile(src_f, dst_f)
+
+        for _, destination, category in copy_jobs:
             files_by_category[category] += 1
             total_bytes += destination.stat().st_size
 
@@ -729,13 +821,14 @@ def pack_draft(draft_path: str | Path, out_dir: str | Path, *,
         if meta.is_file():
             shutil.copyfile(meta, staged / meta.name)
 
-        # Verify the same resource layout before publishing absolute paths at the final location.
+        # Verify the same resource layout in-memory before publishing absolute paths at the final location.
         for row, source in rows:
             row["path"] = str(destinations[source])
             if row.get("local_path"):
                 row["local_path"] = row["path"]
-        content.write_bytes(_draft_bytes(draft))
-        _require_valid_draft(content, "暂存草稿校验失败")
+        staged_check = _verify_draft_data(draft, b"{}", staged)
+        if not staged_check["ok"]:
+            raise ValueError("暂存草稿校验失败：" + "; ".join(staged_check["problems"]))
 
         for row, source in rows:
             row["path"] = str(out / destinations[source])
@@ -856,6 +949,12 @@ def main(argv: list[str] | None = None) -> int:
     ov.add_argument("--track-name", default="空镜", help="空镜轨名称（默认：空镜）。自定义名称同样写入空镜来源标记。")
     ov.add_argument("--render-index", type=int, help="指定视频层序。生产 AI 空镜用 10000，省略时取现有视频层最高值加一。")
     ov.add_argument("--skip-process-check", action="store_true")
+    comp = sub.add_parser("compose", description="在内存中一次性按层序叠加多条视频轨，避免重复 copytree 和重复解析草稿。")
+    comp.add_argument("--draft", required=True)
+    comp.add_argument("--out", required=True)
+    comp.add_argument("--layer", action="append", required=True,
+                      help="叠加层规格：<clips.json>:<render_index>[:<track_name>]，可多次传入")
+    comp.add_argument("--skip-process-check", action="store_true")
     rep = sub.add_parser("repair-editable", description="补齐剪映原生视频素材和片段字段，并建立独立的变速绑定。")
     rep.add_argument("draft")
     rep.add_argument("--out", help="可选输出路径，省略则原地原子更新")
@@ -888,6 +987,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "overlay":
             result = overlay(args.draft, args.clips, args.out, args.track_name, args.skip_process_check,
                              render_index=args.render_index)
+        elif args.command == "compose":
+            parsed_layers = [_parse_layer_spec(spec) for spec in args.layer]
+            result = compose_overlays(args.draft, parsed_layers, args.out,
+                                      skip_process_check=args.skip_process_check)
         elif args.command == "repair-editable":
             result = repair_editable(args.draft, args.out)
         elif args.command == "clean-subtitles":

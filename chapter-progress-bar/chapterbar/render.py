@@ -262,6 +262,13 @@ class BarRenderer:
         self._border_rgb = style.rgb("cell_border") if style.cell_border else None
         self._layers = [self._build_layer(ch.title, ch.index, ch.lines) for ch in plan.chapters]
         self._fill_mask = self._build_fill_mask()
+        self._fill_layer = (
+            Image.new("RGB", (style.cell_width, style.bar_height), self._progress_rgb)
+            if self._fill_mask is not None
+            else None
+        )
+        self._bytes_cache: dict[tuple[int, ...], bytes] = {}
+        self._bytes_cache_limit = 16
 
     # ---- 预渲染 ---------------------------------------------------------
     def _build_layer(self, title: str, index: int, lines: list[str] | None) -> _CellLayer:
@@ -318,14 +325,20 @@ class BarRenderer:
             return 1.0
         return (t - start) / (end - start)
 
-    def render(self, t: float) -> Image.Image:
-        """渲染时刻 t 的一帧（t 为「该帧覆盖到的时刻」，末帧传 duration 即全满）。"""
+    def _fill_widths(self, t: float) -> tuple[int, ...]:
+        cell_w = self.style.cell_width
+        return tuple(
+            max(0, min(int(round(self.progress(index, t) * cell_w)), cell_w))
+            for index in range(len(self.plan.chapters))
+        )
+
+    def _render_widths(self, widths: tuple[int, ...]) -> Image.Image:
         style = self.style
         image = Image.new("RGB", self._size, self._background)
         draw = ImageDraw.Draw(image)
-        fill_layer = None
+        fill_layer = self._fill_layer
 
-        for index, chapter in enumerate(self.plan.chapters):
+        for index, px in enumerate(widths):
             x0, y0, x1, y1 = style.cell_box(index)
             draw.rectangle(
                 [x0, y0, x1, y1],
@@ -333,8 +346,6 @@ class BarRenderer:
                 outline=self._border_rgb,
                 width=style.cell_border_width if self._border_rgb else 0,
             )
-            px = int(round(self.progress(index, t) * style.cell_width))
-            px = max(0, min(px, style.cell_width))
             if px > 0:
                 if self._fill_mask is None:
                     draw.rectangle([x0, y0, x0 + px - 1, y1], fill=self._progress_rgb)
@@ -352,6 +363,22 @@ class BarRenderer:
             # 文字永远最后贴，保证填充在文字下层
             image.paste(self._layers[index].image, (x0, y0), self._layers[index].image)
         return image
+
+    def render(self, t: float) -> Image.Image:
+        """渲染时刻 t 的一帧（t 为「该帧覆盖到的时刻」，末帧传 duration 即全满）。"""
+        return self._render_widths(self._fill_widths(t))
+
+    def render_rgb_bytes(self, t: float) -> bytes:
+        """渲染时刻 t 的 rgb24 原始字节，相同填充宽度的连续帧直接复用缓存。"""
+        widths = self._fill_widths(t)
+        cached = self._bytes_cache.get(widths)
+        if cached is not None:
+            return cached
+        raw = self._render_widths(widths).tobytes()
+        if len(self._bytes_cache) >= self._bytes_cache_limit:
+            self._bytes_cache.pop(next(iter(self._bytes_cache)))
+        self._bytes_cache[widths] = raw
+        return raw
 
     def frame_time(self, frame_index: int) -> float:
         """第 frame_index 帧（0 基）用于计算进度的时间点。
@@ -375,6 +402,14 @@ class BarRenderer:
         for frame_index in range(first, last):
             t = self.frame_time(frame_index)
             yield frame_index, t, self.render(t)
+
+    def frame_bytes_between(self, start: float, end: float) -> Iterator[tuple[int, float, bytes]]:
+        """只渲染 [start, end) 区间的 rgb24 原始字节（复用相同进度宽度的帧缓存）。"""
+        first = max(0, int(round(start * self.style.fps)))
+        last = min(self.frame_count, int(round(end * self.style.fps)))
+        for frame_index in range(first, last):
+            t = self.frame_time(frame_index)
+            yield frame_index, t, self.render_rgb_bytes(t)
 
     def preview_time(self, seconds: float) -> tuple[int, float]:
         """把一个时刻落到实际帧上：返回 (帧号, 该帧用于算进度的时间)。"""

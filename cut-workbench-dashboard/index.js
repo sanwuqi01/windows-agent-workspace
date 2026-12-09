@@ -46,20 +46,67 @@ function nonempty(ref, dir) {
   try { const stat = fs.statSync(file); return stat.isFile() && stat.size > 0; }
   catch { return false; }
 }
+const DIGEST_CACHE = new Map();
+const MAX_DIGEST_CACHE = 2000;
+
 function draftDigest(ref, dir, cache) {
   const file = filePath(ref, dir);
   if (!file || path.basename(file) !== 'draft_content.json') return null;
-  if (!cache.has(file)) {
-    let digest = null;
-    try {
-      const bytes = fs.readFileSync(file);
-      const draft = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
-      if (draft.tracks?.some(t => t.type === 'video' && Array.isArray(t.segments) && t.segments.length))
-        digest = createHash('sha256').update(bytes).digest('hex');
-    } catch { /* 未生成、写入中或不可读：不计交付 */ }
-    cache.set(file, digest);
+  if (cache.has(file)) return cache.get(file);
+
+  let stat;
+  try {
+    stat = fs.statSync(file, { bigint: true });
+  } catch {
+    DIGEST_CACHE.delete(file);
+    cache.set(file, null);
+    return null;
   }
-  return cache.get(file);
+  if (!stat.isFile()) {
+    DIGEST_CACHE.delete(file);
+    cache.set(file, null);
+    return null;
+  }
+
+  const cached = DIGEST_CACHE.get(file);
+  if (
+    cached &&
+    cached.mtimeNs === stat.mtimeNs &&
+    cached.ctimeNs === stat.ctimeNs &&
+    cached.ino === stat.ino &&
+    cached.size === stat.size
+  ) {
+    // LRU touch
+    DIGEST_CACHE.delete(file);
+    DIGEST_CACHE.set(file, cached);
+    cache.set(file, cached.digest);
+    return cached.digest;
+  }
+
+  let digest = null;
+  try {
+    const bytes = fs.readFileSync(file);
+    const draft = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
+    if (draft.tracks?.some(t => t.type === 'video' && Array.isArray(t.segments) && t.segments.length))
+      digest = createHash('sha256').update(bytes).digest('hex');
+  } catch { /* 未生成、写入中或不可读：不计交付 */ }
+
+  if (digest !== null) {
+    if (DIGEST_CACHE.size >= MAX_DIGEST_CACHE) {
+      DIGEST_CACHE.delete(DIGEST_CACHE.keys().next().value);
+    }
+    DIGEST_CACHE.set(file, {
+      mtimeNs: stat.mtimeNs,
+      ctimeNs: stat.ctimeNs,
+      ino: stat.ino,
+      size: stat.size,
+      digest,
+    });
+  } else {
+    DIGEST_CACHE.delete(file);
+  }
+  cache.set(file, digest);
+  return digest;
 }
 const labels = { edit: '口播工程', hl: '重点词', sfx: '音效', overlay: '空镜回填' };
 export function buildData(root = ROOT) {

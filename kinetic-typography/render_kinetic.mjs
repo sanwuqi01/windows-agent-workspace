@@ -10,25 +10,57 @@
  * Usage:
  *   node render_kinetic.mjs <plan.json> <output_dir> [--per-beat] [--preview] [--black-mp4] [--prores-mov]
  */
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 const WIDTH = 1080;
 const HEIGHT = 1920;
 
 const args = process.argv.slice(2);
-const wantPreview = args.includes('--preview');
-const perBeat = args.includes('--per-beat');
-const blackMp4Mode = args.includes('--black-mp4');
-const proresMovMode = !blackMp4Mode && args.includes('--prores-mov');
+let wantPreview = false;
+let perBeat = false;
+let blackMp4Mode = false;
+let wantProresMov = false;
+let requestedWorkers = null;
+const positional = [];
+
+for (let i = 0; i < args.length; i++) {
+  const arg = args[i];
+  if (arg === '--preview') wantPreview = true;
+  else if (arg === '--per-beat') perBeat = true;
+  else if (arg === '--black-mp4') blackMp4Mode = true;
+  else if (arg === '--prores-mov') wantProresMov = true;
+  else if (arg === '--workers') {
+    const val = args[++i];
+    if (!val || !/^\d+$/.test(val) || Number(val) < 1) {
+      console.error(`Invalid --workers value: ${val}`);
+      process.exit(1);
+    }
+    requestedWorkers = Number(val);
+  } else if (arg.startsWith('--workers=')) {
+    const val = arg.slice('--workers='.length);
+    if (!/^\d+$/.test(val) || Number(val) < 1) {
+      console.error(`Invalid --workers value: ${val}`);
+      process.exit(1);
+    }
+    requestedWorkers = Number(val);
+  } else if (!arg.startsWith('--')) {
+    positional.push(arg);
+  }
+}
+
+const proresMovMode = !blackMp4Mode && wantProresMov;
 const alphaMovMode = !blackMp4Mode;
-const positional = args.filter((a) => !a.startsWith('--'));
 const [planPath, outDir] = positional;
 
 if (!planPath || !outDir) {
-  console.error('Usage: node render_kinetic.mjs <plan.json> <output_dir> [--per-beat] [--preview] [--black-mp4] [--prores-mov]');
+  console.error('Usage: node render_kinetic.mjs <plan.json> <output_dir> [--per-beat] [--workers N] [--preview] [--black-mp4] [--prores-mov]');
   process.exit(1);
 }
 
@@ -430,7 +462,8 @@ ${beatsHtml}
     });
   };
 
-  window.__setTime = function(t) {
+  window.__setTimeAndKey = function(t) {
+    const parts = [];
     BEATS.forEach((beat, idx) => {
       const id = 'beat_' + idx;
       const root = $(id);
@@ -441,7 +474,9 @@ ${beatsHtml}
       // Smooth 0.34s editorial fade-out at end of beat
       const exitDur = Math.min(0.34, dur * 0.14);
       const exitP = local > dur - exitDur ? 1 - easeInCubic(clamp((local - (dur - exitDur)) / exitDur)) : 1;
-      root.style.opacity = exitP.toFixed(4);
+      const rootOp = exitP.toFixed(4);
+      root.style.opacity = rootOp;
+      parts.push(idx + ':' + rootOp);
 
       for (const seg of beat._schedule) {
         const el = $(id + '_' + seg.key);
@@ -456,9 +491,16 @@ ${beatsHtml}
           extra.txt.style.clipPath = 'none';
         }
         applySegmentAnim(el, seg.anim, local, seg.delay, seg.enter_dur, baseRot, extra);
+        parts.push(
+          seg.key + '=' + el.style.opacity + '|' + el.style.transform + '|' +
+          el.style.clipPath + '|' + el.style.filter + '|' + el.style.letterSpacing +
+          (extra ? ('|' + extra.txt.style.clipPath + '|' + extra.bar.style.opacity + '|' + extra.bar.style.transform) : '')
+        );
       }
     });
+    return parts.length ? parts.join(';') : 'idle';
   };
+  window.__setTime = function(t) { window.__setTimeAndKey(t); };
   window.__setTime(0);
 </script>
 </body>
@@ -521,9 +563,10 @@ async function safeRmDir(dirPath) {
   // Ignore residual Windows Edge lock on temp profile rather than failing a successful render
 }
 
-async function renderClip(cdp, beatsWithSchedule, durationS, outMovPath, kfPngPath) {
-  const htmlFile = path.join(resolvedOut, '_render_tmp.html');
-  const framesDir = path.join(resolvedOut, '_frames_tmp');
+async function renderClip(cdp, beatsWithSchedule, durationS, outMovPath, kfPngPath, tag = 'full') {
+  const safeTag = String(tag).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const htmlFile = path.join(resolvedOut, `_render_tmp_${safeTag}.html`);
+  const framesDir = path.join(resolvedOut, `_frames_tmp_${safeTag}`);
   await safeRmDir(framesDir);
   fs.mkdirSync(framesDir, { recursive: true });
   fs.writeFileSync(htmlFile, buildHtml(beatsWithSchedule), 'utf8');
@@ -537,11 +580,24 @@ async function renderClip(cdp, beatsWithSchedule, durationS, outMovPath, kfPngPa
   const totalFrames = Math.max(1, Math.ceil(durationS * FPS));
   const kfIndex = Math.min(totalFrames - 1, Math.round(Math.min(durationS * 0.72, durationS - 0.5) * FPS));
 
+  let prevStateKey = null;
+  let prevBuf = null;
   for (let f = 0; f < totalFrames; f++) {
     const t = f / FPS;
-    await cdp.send('Runtime.evaluate', { expression: `window.__setTime(${t.toFixed(4)})` });
-    const res = await cdp.send('Page.captureScreenshot', { format: 'png', omitBackground: alphaMovMode });
-    const buf = Buffer.from(res.data, 'base64');
+    const evalRes = await cdp.send('Runtime.evaluate', {
+      expression: `window.__setTimeAndKey(${t.toFixed(4)})`,
+      returnByValue: true,
+    });
+    const stateKey = evalRes?.result?.value ?? null;
+    let buf;
+    if (prevStateKey !== null && stateKey !== null && stateKey === prevStateKey && prevBuf !== null) {
+      buf = prevBuf;
+    } else {
+      const res = await cdp.send('Page.captureScreenshot', { format: 'png', omitBackground: alphaMovMode });
+      buf = Buffer.from(res.data, 'base64');
+      prevStateKey = stateKey;
+      prevBuf = buf;
+    }
     fs.writeFileSync(path.join(framesDir, `frame_${String(f).padStart(4, '0')}.png`), buf);
     if (kfPngPath && f === kfIndex) {
       fs.writeFileSync(kfPngPath, buf);
@@ -564,7 +620,7 @@ async function renderClip(cdp, beatsWithSchedule, durationS, outMovPath, kfPngPa
     ? [
         '-y', '-framerate', String(FPS),
         '-i', path.join(framesDir, 'frame_%04d.png'),
-        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '18', '-preset', 'medium',
+        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '18', '-preset', 'veryfast',
         '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
         '-movflags', '+faststart',
         outMovPath,
@@ -585,25 +641,49 @@ async function renderClip(cdp, beatsWithSchedule, durationS, outMovPath, kfPngPa
           '-i', path.join(framesDir, 'frame_%04d.png'),
           '-filter_complex', premulFilter,
           '-map', '[out]',
-          '-c:v', 'png', '-pix_fmt', 'rgba',
+          '-c:v', 'png', '-compression_level', '1', '-pix_fmt', 'rgba',
           '-movflags', '+faststart',
           outMovPath,
         ];
-  execFileSync(FFMPEG_BIN, ffmpegArgs, { stdio: 'pipe' });
+  await execFileAsync(FFMPEG_BIN, ffmpegArgs, { maxBuffer: 16 * 1024 * 1024 });
 
   await safeRmDir(framesDir);
   try { fs.rmSync(htmlFile, { force: true }); } catch {}
 }
 
-async function main() {
-  const port = 9300 + Math.floor(Math.random() * 450);
-  const userDataDir = path.join(resolvedOut, `_browser_profile_${port}`);
+async function withBrowserWorker(workerIdx, basePort, fn) {
+  const port = basePort + workerIdx * 7;
+  const userDataDir = path.join(resolvedOut, `_browser_profile_w${workerIdx}_${port}`);
   fs.mkdirSync(userDataDir, { recursive: true });
   const browser = spawn(BROWSER_BIN, [
     '--headless=new', '--disable-gpu', '--no-sandbox', '--hide-scrollbars',
     `--remote-debugging-port=${port}`, `--user-data-dir=${userDataDir}`,
     `--window-size=${WIDTH},${HEIGHT}`, 'about:blank',
   ], { stdio: 'ignore' });
+  let cdp = null;
+  try {
+    const wsUrl = await getWsUrl(port);
+    cdp = new CDPClient(wsUrl);
+    await cdp.send('Page.enable');
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false,
+    });
+    await cdp.send('Emulation.setDefaultBackgroundColorOverride', {
+      color: { r: 0, g: 0, b: 0, a: alphaMovMode ? 0 : 1 },
+    });
+    return await fn(cdp);
+  } finally {
+    if (cdp) {
+      try { cdp.close(); } catch {}
+    }
+    try { browser.kill('SIGKILL'); } catch {}
+    await sleep(300);
+    await safeRmDir(userDataDir);
+  }
+}
+
+async function main() {
+  const basePort = 9300 + Math.floor(Math.random() * 200);
 
   const layoutCounts = {};
   const enrichedBeats = plan.beats.map((beat, idx) => {
@@ -617,83 +697,85 @@ async function main() {
     };
   });
 
-  try {
-    const wsUrl = await getWsUrl(port);
-    const cdp = new CDPClient(wsUrl);
-    await cdp.send('Page.enable');
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false,
-    });
-    await cdp.send('Emulation.setDefaultBackgroundColorOverride', {
-      color: { r: 0, g: 0, b: 0, a: alphaMovMode ? 0 : 1 },
-    });
+  const ext = alphaMovMode ? '.mov' : '.mp4';
+  if (perBeat) {
+    const defaultWorkers = Math.min(4, Math.max(1, os.cpus().length));
+    const workerCount = Math.min(enrichedBeats.length, requestedWorkers ?? defaultWorkers);
+    let nextIdx = 0;
+    const clipSlots = new Array(enrichedBeats.length);
+    const sfxSlots = new Array(enrichedBeats.length);
 
-    const ext = alphaMovMode ? '.mov' : '.mp4';
-    if (perBeat) {
-      const clips = [];
-      const sfxEvents = [];
-      for (const beat of enrichedBeats) {
-        const localBeat = { ...beat, start_s: 0.0 };
-        const clipPath = path.join(resolvedOut, `${beat.id}_${beat.layout}${ext}`);
-        const kfPath = wantPreview ? path.join(resolvedOut, `${beat.id}_${beat.layout}_kf.png`) : null;
-        await renderClip(cdp, [localBeat], beat.duration_s, clipPath, kfPath);
+    await Promise.all(
+      Array.from({ length: workerCount }, (_, workerIdx) =>
+        withBrowserWorker(workerIdx, basePort, async (cdp) => {
+          while (true) {
+            const idx = nextIdx++;
+            if (idx >= enrichedBeats.length) break;
+            const beat = enrichedBeats[idx];
+            const localBeat = { ...beat, start_s: 0.0 };
+            const clipPath = path.join(resolvedOut, `${beat.id}_${beat.layout}${ext}`);
+            const kfPath = wantPreview ? path.join(resolvedOut, `${beat.id}_${beat.layout}_kf.png`) : null;
+            await renderClip(cdp, [localBeat], beat.duration_s, clipPath, kfPath, `${beat.id}_${idx}`);
 
-        const segAnims = {};
-        for (const seg of beat._schedule) {
-          segAnims[seg.key] = { anim: seg.anim, delay_s: seg.delay, enter_dur_s: seg.enter_dur };
-          if (seg.sfx) {
-            sfxEvents.push({
-              beat_id: beat.id,
-              segment: seg.key,
-              anim: seg.anim,
-              sfx_category: ANIM_TO_SFX[seg.anim] || 'paper_reveal',
-              time_s: Number((beat.start_s + seg.delay).toFixed(3)),
-            });
+            const segAnims = {};
+            const beatSfx = [];
+            for (const seg of beat._schedule) {
+              segAnims[seg.key] = { anim: seg.anim, delay_s: seg.delay, enter_dur_s: seg.enter_dur };
+              if (seg.sfx) {
+                beatSfx.push({
+                  beat_id: beat.id,
+                  segment: seg.key,
+                  anim: seg.anim,
+                  sfx_category: ANIM_TO_SFX[seg.anim] || 'paper_reveal',
+                  time_s: Number((beat.start_s + seg.delay).toFixed(3)),
+                });
+              }
+            }
+            sfxSlots[idx] = beatSfx;
+            clipSlots[idx] = {
+              id: beat.id,
+              layout: beat.layout,
+              path: clipPath,
+              start_s: beat.start_s,
+              duration_s: beat.duration_s,
+              subtitle_ref: beat.subtitle_ref || '',
+              keyframe_png: kfPath,
+              segment_animations: segAnims,
+            };
           }
-        }
-        clips.push({
-          id: beat.id,
-          layout: beat.layout,
-          path: clipPath,
-          start_s: beat.start_s,
-          duration_s: beat.duration_s,
-          subtitle_ref: beat.subtitle_ref || '',
-          keyframe_png: kfPath,
-          segment_animations: segAnims,
-        });
-      }
-      cdp.close();
-      const manifestPath = path.join(resolvedOut, 'kinetic_manifest.json');
-      const manifest = {
-        schema_version: 6,
-        accent_color: ACCENT,
-        pace_multiplier: PACE,
-        fps: FPS,
-        width: WIDTH,
-        height: HEIGHT,
-        codec: blackMp4Mode ? 'h264' : proresMovMode ? 'prores_4444' : 'png',
-        pixel_format: blackMp4Mode ? 'yuv420p' : proresMovMode ? 'yuva444p10le' : 'rgba',
-        alpha_mode: blackMp4Mode ? 'none' : 'premultiplied',
-        blend_mode: blackMp4Mode ? 'screen' : 'normal',
-        clips,
-        sfx_events: sfxEvents,
-      };
-      fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
-      console.log('KINETIC_PER_BEAT_OK', manifestPath);
-    } else {
-      const durationS = Number(plan.duration_s || Math.max(...enrichedBeats.map((b) => b.start_s + b.duration_s)));
-      const outFile = path.join(
-        resolvedOut,
-        blackMp4Mode ? 'kinetic_screen_h264.mp4' : proresMovMode ? 'kinetic_alpha_prores4444.mov' : 'kinetic_alpha_png.mov',
-      );
-      await renderClip(cdp, enrichedBeats, durationS, outFile, null);
-      cdp.close();
-      console.log('KINETIC_OK', outFile);
-    }
-  } finally {
-    try { browser.kill('SIGKILL'); } catch {}
-    await sleep(300);
-    await safeRmDir(userDataDir);
+        }),
+      ),
+    );
+
+    const clips = clipSlots;
+    const sfxEvents = sfxSlots.flat();
+    const manifestPath = path.join(resolvedOut, 'kinetic_manifest.json');
+    const manifest = {
+      schema_version: 6,
+      accent_color: ACCENT,
+      pace_multiplier: PACE,
+      fps: FPS,
+      width: WIDTH,
+      height: HEIGHT,
+      codec: blackMp4Mode ? 'h264' : proresMovMode ? 'prores_4444' : 'png',
+      pixel_format: blackMp4Mode ? 'yuv420p' : proresMovMode ? 'yuva444p10le' : 'rgba',
+      alpha_mode: blackMp4Mode ? 'none' : 'premultiplied',
+      blend_mode: blackMp4Mode ? 'screen' : 'normal',
+      clips,
+      sfx_events: sfxEvents,
+    };
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+    console.log('KINETIC_PER_BEAT_OK', manifestPath);
+  } else {
+    const durationS = Number(plan.duration_s || Math.max(...enrichedBeats.map((b) => b.start_s + b.duration_s)));
+    const outFile = path.join(
+      resolvedOut,
+      blackMp4Mode ? 'kinetic_screen_h264.mp4' : proresMovMode ? 'kinetic_alpha_prores4444.mov' : 'kinetic_alpha_png.mov',
+    );
+    await withBrowserWorker(0, basePort, async (cdp) => {
+      await renderClip(cdp, enrichedBeats, durationS, outFile, null, 'full');
+    });
+    console.log('KINETIC_OK', outFile);
   }
 }
 

@@ -51,15 +51,19 @@ def ffprobe_bin() -> str:
     return found
 
 
+def default_preset() -> str:
+    return os.environ.get("CHAPTERBAR_X264_PRESET") or "veryfast"
+
+
 def encode(
-    frames: Iterator[Image.Image],
+    frames: Iterator[Image.Image | bytes],
     *,
     width: int,
     height: int,
     fps: int,
     out_path: str | Path,
     crf: int = 18,
-    preset: str = "medium",
+    preset: str | None = None,
     total_frames: int | None = None,
 ) -> Path:
     """把 RGB 帧逐帧写进 ffmpeg stdin，编码成无音轨 MP4。"""
@@ -67,6 +71,7 @@ def encode(
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists():
         raise RenderError(f"目标文件已存在，不覆盖：{out}（换新文件名或显式 --overwrite）")
+    preset = preset or default_preset()
     err_file = tempfile.TemporaryFile()
 
     cmd = [
@@ -103,11 +108,18 @@ def encode(
     written = 0
     pipe_broken = False
     failure: BaseException | None = None
+    expected_bytes = width * height * 3
     try:
         for frame in frames:
-            if frame.size != (width, height):
-                raise RenderError(f"帧尺寸 {frame.size} 与配置 {width}x{height} 不一致")
-            proc.stdin.write(frame.convert("RGB").tobytes())
+            if isinstance(frame, (bytes, bytearray, memoryview)):
+                if len(frame) != expected_bytes:
+                    raise RenderError(f"帧字节数 {len(frame)} 与配置 {width}x{height} rgb24 ({expected_bytes}) 不一致")
+                proc.stdin.write(frame)
+            else:
+                if frame.size != (width, height):
+                    raise RenderError(f"帧尺寸 {frame.size} 与配置 {width}x{height} 不一致")
+                rgb = frame if frame.mode == "RGB" else frame.convert("RGB")
+                proc.stdin.write(rgb.tobytes())
             written += 1
     except BrokenPipeError:
         pipe_broken = True

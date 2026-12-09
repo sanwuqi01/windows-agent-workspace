@@ -135,15 +135,23 @@ def validate_rgba_png(path: Path, expected_size: tuple[int, int] = (512, 512)) -
     _validate_png(path, lambda reason: ValueError(f"无效 RGBA PNG：{path}（{reason}）"), expected_size)
 
 
-def find_ffmpeg() -> str:
+from functools import lru_cache
+
+
+@lru_cache(maxsize=8)
+def _find_ffmpeg_cached(env_bin: str | None, env_path: str | None) -> str:
     for candidate in (
-        os.environ.get("FFMPEG_BIN"),
+        env_bin,
         r"C:\Users\Administrator\ffmpeg-dl\bin\ffmpeg.exe" if os.name == "nt" else None,
         shutil.which("ffmpeg"),
     ):
         if candidate and Path(candidate).is_file():
             return candidate
     return "ffmpeg"
+
+
+def find_ffmpeg() -> str:
+    return _find_ffmpeg_cached(os.environ.get("FFMPEG_BIN"), os.environ.get("PATH"))
 
 
 def key_icon_to_transparent_png(

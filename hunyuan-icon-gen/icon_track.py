@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
 from decimal import Decimal
@@ -324,24 +325,50 @@ def _materialize_alpha_icon(
 def _commit_injection(
     assets: list[IconAsset], cache_dir: Path, target: Path, rendered: str,
     get_http_config: Callable[[], tuple[str, str]] | None,
+    *, workers: int = 1,
 ) -> None:
+    if workers < 1:
+        raise ValueError(f"workers 必须 >= 1：{workers}")
     with ExitStack() as stack:
         pending: dict[Path, tuple[IconAsset, Path]] = {}
         staging = None
+        uncached_jobs: list[tuple[IconAsset, Path]] = []
+        seen_locals: set[Path] = set()
         for asset in assets:
-            if asset.local in pending:
+            if asset.local in seen_locals:
                 continue
+            seen_locals.add(asset.local)
             if asset.cached is None:
                 if staging is None:
                     _check_cache_path(cache_dir, directory=True)
                     cache_dir.mkdir(parents=True, exist_ok=True)
                     staging = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=cache_dir)))
-                item_stage = staging / str(len(pending))
+                item_stage = staging / str(len(uncached_jobs))
                 item_stage.mkdir()
-                alpha, _ = _stage_alpha_icon(asset, item_stage, get_http_config)
-                pending[asset.local] = asset, alpha
+                uncached_jobs.append((asset, item_stage))
             elif asset.cached == asset.shared:
                 pending[asset.local] = asset, asset.cached
+
+        if uncached_jobs:
+            resolved_getter = get_http_config
+            if workers > 1 and len(uncached_jobs) > 1 and get_http_config is not None and any(not a.source for a, _ in uncached_jobs):
+                cfg = get_http_config()
+                resolved_getter = lambda _cfg=cfg: _cfg
+
+            if workers > 1 and len(uncached_jobs) > 1:
+                with ThreadPoolExecutor(max_workers=min(workers, len(uncached_jobs))) as pool:
+                    futures = [
+                        pool.submit(_stage_alpha_icon, asset, item_stage, resolved_getter)
+                        for asset, item_stage in uncached_jobs
+                    ]
+                    staged_results = [fut.result() for fut in futures]
+            else:
+                staged_results = [
+                    _stage_alpha_icon(asset, item_stage, resolved_getter)
+                    for asset, item_stage in uncached_jobs
+                ]
+            for (asset, _), (alpha, _) in zip(uncached_jobs, staged_results):
+                pending[asset.local] = asset, alpha
 
         for local, (asset, alpha) in pending.items():
             if asset.cached is None:
@@ -377,8 +404,11 @@ def _sync_shared_cache(assets: list[IconAsset]) -> list[str]:
 def generate_icons_via_http(
     plan: dict[str, Any], *, cache_dir: Path, endpoint: str | None = None, token: str | None = None,
     timeout: int = 180, get_http_config: Callable[[], tuple[str, str]] | None = None,
+    workers: int = 1,
 ) -> dict[str, Any]:
     """Generate a legacy icon plan using the same validated cache as inject."""
+    if workers < 1:
+        raise ValueError(f"workers 必须 >= 1：{workers}")
     _check_cache_path(cache_dir, directory=True)
     icons = plan.get("icons") if isinstance(plan, dict) else None
     if not isinstance(icons, list) or not icons:
@@ -397,10 +427,38 @@ def generate_icons_via_http(
         item = {**icon, "concept_id": icon.get("concept_id") or f"icon_{index}"}
         assets.append(_prepare_asset(item, plan, cache_dir, None, True, strict=False))
 
-    results = []
+    unique_assets: list[IconAsset] = []
+    seen_locals: set[Path] = set()
     for asset in assets:
-        alpha_png, response = _materialize_alpha_icon(asset, get_http_config, timeout=timeout)
-        validate_rgba_png(alpha_png)
+        if asset.local not in seen_locals:
+            seen_locals.add(asset.local)
+            unique_assets.append(asset)
+
+    resolved_getter = get_http_config
+    if workers > 1 and len(unique_assets) > 1 and any(a.cached is None and not a.source for a in unique_assets):
+        cfg = get_http_config()
+        resolved_getter = lambda _cfg=cfg: _cfg
+
+    if workers > 1 and len(unique_assets) > 1:
+        with ThreadPoolExecutor(max_workers=min(workers, len(unique_assets))) as pool:
+            futures = [
+                pool.submit(_materialize_alpha_icon, asset, resolved_getter, timeout=timeout)
+                for asset in unique_assets
+            ]
+            materialized = {asset.local: fut.result() for asset, fut in zip(unique_assets, futures)}
+    else:
+        materialized = {
+            asset.local: _materialize_alpha_icon(asset, resolved_getter, timeout=timeout)
+            for asset in unique_assets
+        }
+
+    results = []
+    emitted_locals: set[Path] = set()
+    for asset in assets:
+        alpha_png, response = materialized[asset.local]
+        if asset.local in emitted_locals:
+            response = {}
+        emitted_locals.add(asset.local)
         result = {
             "concept_id": asset.concept, "alpha_png": str(alpha_png), "source": str(alpha_png),
             "already_transparent": True, "cached": asset.cached is not None or (not asset.source and not response),
@@ -569,6 +627,7 @@ def inject_icon_track(
     shared_cache: Path | None = None,
     get_http_config: Callable[[], tuple[str, str]] | None = None,
     allow_draft_track_overlap: bool = False,
+    workers: int = 1,
 ) -> dict[str, Any]:
     if not isinstance(placements, dict):
         raise ValueError("icon_placements 必须是对象")
@@ -758,7 +817,7 @@ def inject_icon_track(
     if new_segments or removed_managed_tracks or target != draft_content_path:
         rendered = json.dumps(draft, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
         assets = [asset for _, _, _, asset in prepared]
-        _commit_injection(assets, cache_dir, target, rendered, get_http_config)
+        _commit_injection(assets, cache_dir, target, rendered, get_http_config, workers=workers)
         shared_cache_warnings = _sync_shared_cache(assets)
     return {
         "track_name": TRACK_NAME, "render_index": RENDER_INDEX, "count": len(manifest_items),
@@ -777,6 +836,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument("--endpoint", default=None, help="CloudBase HTTP 触发 URL（默认读 CLOUDBASE_ICON_URL 或 ~/.dsh/hunyuan_icon.json）")
         parser.add_argument("--token", default=None, help="X-Icon-Token 口令（默认读 CLOUDBASE_ICON_TOKEN 或 ~/.dsh/hunyuan_icon.json）")
         parser.add_argument("--config", type=Path, default=None, help="可选：非仓库本机配置文件路径")
+        parser.add_argument("--workers", type=int, default=1, help="并发生成/去背工作线程数（默认 1，生产推荐 4-6）")
         parsed = parser.parse_args(args_list[1:])
         if parsed.out_manifest:
             _assert_outside_repo(parsed.out_manifest)
@@ -785,7 +845,7 @@ def main(argv: list[str] | None = None) -> int:
             return load_http_config(parsed.endpoint, parsed.token, parsed.config)
 
         plan = read_plan_json(parsed.plan_json)
-        res = generate_icons_via_http(plan, cache_dir=parsed.cache_dir, get_http_config=get_generate_config)
+        res = generate_icons_via_http(plan, cache_dir=parsed.cache_dir, get_http_config=get_generate_config, workers=parsed.workers)
         if parsed.out_manifest:
             parsed.out_manifest.parent.mkdir(parents=True, exist_ok=True)
             rendered = json.dumps(res, ensure_ascii=False, indent=2)
@@ -803,6 +863,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--token", default=None, help="可选：X-Icon-Token 口令")
     parser.add_argument("--config", type=Path, default=None, help="可选：非仓库本机配置文件路径")
     parser.add_argument("--allow-draft-track-overlap", action="store_true", help="调试：允许图标与草稿内视觉占位轨重叠")
+    parser.add_argument("--workers", type=int, default=1, help="并发生成/去背工作线程数（默认 1，生产推荐 4-6）")
     args = parser.parse_args(args_list)
 
     @cache
@@ -814,6 +875,7 @@ def main(argv: list[str] | None = None) -> int:
         args.draft, placements, cache_dir=args.cache_dir, shared_cache=args.shared_cache,
         get_http_config=get_http_config if args.auto_generate else None,
         allow_draft_track_overlap=args.allow_draft_track_overlap,
+        workers=args.workers,
     )
     print(f"ICON_TRACK_INJECTED: {res['count']} icons -> {args.draft} (track={res['track_name']}, render_index={res['render_index']})")
     return 0

@@ -143,10 +143,19 @@ def cmd_align(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------
-def _render_once(args, plan, style, out_path: Path, *, start: float, end: float) -> Path:
-    renderer = BarRenderer(style, plan)
+def _render_once(
+    args,
+    plan,
+    style,
+    out_path: Path,
+    *,
+    start: float,
+    end: float,
+    renderer: BarRenderer | None = None,
+) -> Path:
+    renderer = renderer or BarRenderer(style, plan)
     end = min(end, renderer.duration)
-    frames = renderer.frames_between(start, end)
+    frames = renderer.frame_bytes_between(start, end)
     expected = max(0, min(renderer.frame_count, int(round(end * style.fps))) - max(0, int(round(start * style.fps))))
     out = mp4.encode(
         (frame for _, _, frame in frames),
@@ -198,7 +207,7 @@ def cmd_render(args: argparse.Namespace) -> int:
         else:
             raise ConfigError(f"目标文件已存在：{out_path}（不覆盖；换文件名或加 --overwrite）")
 
-    mp4_path = _render_once(args, plan, style, out_path, start=start_s, end=end_s)
+    mp4_path = _render_once(args, plan, style, out_path, start=start_s, end=end_s, renderer=renderer)
 
     if args.preview_at:
         times = [float(x) for x in args.preview_at.split(",") if x.strip()]
@@ -332,7 +341,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", required=True)
     p.add_argument("--range", help="短动画区间，形如 5:8（秒）")
     p.add_argument("--crf", type=int, default=18)
-    p.add_argument("--preset", default="medium")
+    p.add_argument("--preset", default=None, help="x264 预设（默认读 CHAPTERBAR_X264_PRESET 或 veryfast）")
     p.add_argument("--overwrite", action="store_true", help="允许覆盖同名输出")
     p.add_argument("--preview-at", help="渲染同时导出这些时刻的 PNG，如 0,4,9,16")
     p.add_argument("--preview-dir")
@@ -355,7 +364,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("demo", help="跑通 2/4/3/5/2=16s 不等长演示")
     p.add_argument("--out-dir", default="outputs/demo16s")
     p.add_argument("--crf", type=int, default=18)
-    p.add_argument("--preset", default="medium")
+    p.add_argument("--preset", default=None, help="x264 预设（默认读 CHAPTERBAR_X264_PRESET 或 veryfast）")
     p.set_defaults(func=cmd_demo)
 
     return parser

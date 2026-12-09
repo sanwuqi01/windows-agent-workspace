@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -56,25 +57,29 @@ def locate(batch: str, roots: list[Path]) -> Path:
 
 
 def copy_verified(source: Path, target: Path) -> str:
-    expected = digest(source)
     if target.is_symlink():
         raise ValueError(f"destination is a symbolic link: {target}")
     if target.exists():
+        expected = digest(source)
         if target.stat().st_nlink != 1 or target.samefile(source):
             raise ValueError(f"destination is hard-linked: {target}")
         if not target.is_file() or digest(target) != expected:
             raise ValueError(f"existing destination differs: {target}")
         return expected
     target.parent.mkdir(parents=True, exist_ok=True)
+    h = hashlib.sha256()
     with source.open("rb") as original, target.open("xb") as copy:
         try:
-            shutil.copyfileobj(original, copy, 1024 * 1024)
+            while chunk := original.read(1024 * 1024):
+                h.update(chunk)
+                copy.write(chunk)
             copy.flush()
+            expected = h.hexdigest()
             if digest(target) != expected:
                 raise ValueError(f"copy checksum mismatch: {source}")
         except BaseException:
             copy.close()
-            target.unlink()
+            target.unlink(missing_ok=True)
             raise
     return expected
 
@@ -138,9 +143,45 @@ def dimensions(path: Path, ffprobe: str) -> tuple[int, int]:
     return int(streams[0]["width"]), int(streams[0]["height"])
 
 
-def transcode(path: Path, target: Path, ffprobe: str, ffmpeg: str) -> bool:
+NVENC_PRESET_MAP = {
+    "ultrafast": "p1",
+    "superfast": "p2",
+    "veryfast": "p3",
+    "faster": "p4",
+    "fast": "p4",
+    "medium": "p5",
+    "slow": "p6",
+    "slower": "p7",
+}
+
+
+def _build_transcode_cmd(
+    ffmpeg: str, path: Path, temp: Path, *, encoder: str, preset: str | None
+) -> list[str]:
+    cmd = [
+        ffmpeg, "-y", "-i", str(path), "-map", "0:v:0", "-map", "0:a?",
+        "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2",
+        "-c:v", encoder,
+    ]
+    if preset:
+        mapped = NVENC_PRESET_MAP.get(preset, preset) if encoder == "h264_nvenc" else preset
+        cmd.extend(["-preset", mapped])
+    cmd.extend(["-pix_fmt", "yuv420p", "-c:a", "copy", str(temp)])
+    return cmd
+
+
+def transcode(
+    path: Path,
+    target: Path,
+    ffprobe: str,
+    ffmpeg: str,
+    *,
+    known_sha256: str | None = None,
+    video_encoder: str = "libx264",
+    preset: str | None = "veryfast",
+) -> bool:
     receipt = target.with_name(target.name + ".sha256.json")
-    source_sha = digest(path)
+    source_sha = known_sha256 or digest(path)
     if target.exists():
         try:
             metadata = json.loads(receipt.read_text(encoding="utf-8"))
@@ -155,7 +196,23 @@ def transcode(path: Path, target: Path, ffprobe: str, ffmpeg: str) -> bool:
     with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".transcode-", suffix=".mp4", delete=False) as stream:
         temp = Path(stream.name)
     try:
-        subprocess.run([ffmpeg, "-y", "-i", str(path), "-map", "0:v:0", "-map", "0:a?", "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "copy", str(temp)], check=True, capture_output=True, text=True)
+        encoders = ("h264_nvenc", "libx264") if video_encoder == "auto" else (video_encoder,)
+        last_exc: subprocess.CalledProcessError | None = None
+        for idx, enc in enumerate(encoders):
+            try:
+                subprocess.run(
+                    _build_transcode_cmd(ffmpeg, path, temp, encoder=enc, preset=preset),
+                    check=True, capture_output=True, text=True,
+                )
+                last_exc = None
+                break
+            except subprocess.CalledProcessError as exc:
+                last_exc = exc
+                temp.unlink(missing_ok=True)
+                if idx + 1 >= len(encoders):
+                    raise
+        if last_exc is not None:
+            raise last_exc
         if dimensions(temp, ffprobe) != (1080, 1920):
             raise ValueError(f"transcode dimensions incorrect: {path}")
         output_sha = digest(temp)
@@ -166,7 +223,21 @@ def transcode(path: Path, target: Path, ffprobe: str, ffmpeg: str) -> bool:
     return True
 
 
-def intake(source: Path, work_dir: Path, transcode_dir: Path | None, fix_titles: bool, batch_name: str | None, ffprobe: str, ffmpeg: str) -> dict:
+def intake(
+    source: Path,
+    work_dir: Path,
+    transcode_dir: Path | None,
+    fix_titles: bool,
+    batch_name: str | None,
+    ffprobe: str,
+    ffmpeg: str,
+    *,
+    workers: int = 1,
+    video_encoder: str = "libx264",
+    preset: str | None = "veryfast",
+) -> dict:
+    if workers < 1:
+        raise ValueError(f"workers must be >= 1: {workers}")
     if not source.is_dir():
         raise ValueError(f"source directory missing: {source}")
     if same_or_nested(source, work_dir) or (transcode_dir and same_or_nested(source, transcode_dir)):
@@ -217,14 +288,29 @@ def intake(source: Path, work_dir: Path, transcode_dir: Path | None, fix_titles:
             has_title[doc.name], _ = document_titles(archive.read("word/document.xml"))
     transcoded = []
     if shutil.which(ffprobe) or transcode_dir:
-        for row in copied:
-            size = dimensions(work_dir / row["dst"], ffprobe)
-            row.update(width=size[0], height=size[1], needs_transcode=size != (1080, 1920))
-            if not transcode_dir or not row["needs_transcode"]:
-                continue
+        def _probe_and_transcode(row: dict) -> tuple[tuple[int, int], bool, str | None]:
+            video_path = work_dir / row["dst"]
+            size = dimensions(video_path, ffprobe)
+            needs = size != (1080, 1920)
+            if not transcode_dir or not needs:
+                return size, needs, None
             target = transcode_dir / (Path(row["dst"]).stem + ".mp4")
-            if transcode(work_dir / row["dst"], target, ffprobe, ffmpeg):
-                transcoded.append(str(target))
+            ok = transcode(
+                video_path, target, ffprobe, ffmpeg,
+                known_sha256=row["sha256"], video_encoder=video_encoder, preset=preset,
+            )
+            return size, needs, str(target) if ok else None
+
+        if workers > 1 and len(copied) > 1:
+            with ThreadPoolExecutor(max_workers=min(workers, len(copied))) as pool:
+                outcomes = list(pool.map(_probe_and_transcode, copied))
+        else:
+            outcomes = [_probe_and_transcode(row) for row in copied]
+
+        for row, (size, needs, out_target) in zip(copied, outcomes):
+            row.update(width=size[0], height=size[1], needs_transcode=needs)
+            if out_target:
+                transcoded.append(out_target)
     if not ledger.exists():
         payload = json.dumps({"version": 1, "batch": batch, "episodes": []}, ensure_ascii=False, indent=2) + "\n"
         with ledger.open("x", encoding="utf-8") as stream:
@@ -246,13 +332,20 @@ def main(argv: list[str] | None = None) -> int:
     p_intake.add_argument("--batch-name")
     p_intake.add_argument("--ffprobe", default="ffprobe")
     p_intake.add_argument("--ffmpeg", default="ffmpeg")
+    p_intake.add_argument("--workers", type=int, default=1, help="parallel ffprobe/transcode workers (default: 1)")
+    p_intake.add_argument("--video-encoder", choices=("libx264", "h264_nvenc", "auto"), default="libx264")
+    p_intake.add_argument("--preset", default="veryfast", help="video encoder preset (default: veryfast)")
     args = parser.parse_args(argv)
     try:
         if args.command == "locate":
             roots = [Path(s.strip()) for s in args.search_roots.split(",") if s.strip()] if args.search_roots else ([Path(r"E:\广济医疗-医生IP-原素材")] if os.name == "nt" else [Path.cwd()])
             print(json.dumps({"batch": args.batch, "source": str(locate(args.batch, roots))}, ensure_ascii=False))
         else:
-            print(json.dumps(intake(args.source, args.work_dir, args.transcode_dir, args.fix_docx, args.batch_name, args.ffprobe, args.ffmpeg), ensure_ascii=False))
+            print(json.dumps(intake(
+                args.source, args.work_dir, args.transcode_dir, args.fix_docx,
+                args.batch_name, args.ffprobe, args.ffmpeg,
+                workers=args.workers, video_encoder=args.video_encoder, preset=args.preset,
+            ), ensure_ascii=False))
         return 0
     except (OSError, ValueError, subprocess.CalledProcessError, zipfile.BadZipFile) as exc:
         print(f"batch_intake: {exc}", file=sys.stderr)
