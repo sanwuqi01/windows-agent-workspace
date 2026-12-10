@@ -605,18 +605,8 @@ async function renderClip(cdp, signal, beatsWithSchedule, durationS, outMovPath,
     const totalFrames = Math.max(1, Math.ceil(durationS * FPS));
     const kfIndex = Math.min(totalFrames - 1, Math.round(Math.min(durationS * 0.72, durationS - 0.5) * FPS));
 
-    // Jianying's GPU compositor blends transparent .mov video tracks with Premultiplied Alpha
-    // (`Out = FG_stored + (1 - A) * BG`). Straight-alpha PNG frames overexpose semi-transparent
-    // watermarks to white over non-black backgrounds. Bake exact premultiplied RGB (`FG * A`)
-    // while preserving lossless original alpha via overlay-on-black + alphamerge (immune to
-    // FFmpeg 9+ png encoder auto-unpremultiplying frames tagged with alpha_mode=premultiplied).
-    const premulFilter =
-      `color=c=black:s=${WIDTH}x${HEIGHT}:r=${FPS}[bg];` +
-      `[0:v]split[fg][a];` +
-      `[bg][fg]overlay=shortest=1:format=rgb[pm];` +
-      `[a]alphaextract[al];` +
-      `[pm][al]alphamerge,format=rgba[out]`;
-
+    // Emit standard Straight Alpha frames directly so Jianying's export encoder
+    // does not double-premultiply semi-transparent watermarks/edges into muddy dark tones.
     const outputArgs = blackMp4Mode
       ? [
           '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '18', '-preset', 'veryfast',
@@ -626,16 +616,12 @@ async function renderClip(cdp, signal, beatsWithSchedule, durationS, outMovPath,
         ]
       : proresMovMode
         ? [
-            '-filter_complex', premulFilter,
-            '-map', '[out]',
             '-c:v', 'prores_ks', '-profile:v', '4444', '-vendor', 'apl0',
             '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16', '-qscale:v', '4',
             '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
             stagedClip,
           ]
         : [
-            '-filter_complex', premulFilter,
-            '-map', '[out]',
             '-c:v', 'png', '-compression_level', '1', '-pix_fmt', 'rgba',
             '-movflags', '+faststart',
             stagedClip,
@@ -855,7 +841,7 @@ async function main() {
       height: HEIGHT,
       codec: blackMp4Mode ? 'h264' : proresMovMode ? 'prores_4444' : 'png',
       pixel_format: blackMp4Mode ? 'yuv420p' : proresMovMode ? 'yuva444p10le' : 'rgba',
-      alpha_mode: blackMp4Mode ? 'none' : 'premultiplied',
+      alpha_mode: blackMp4Mode ? 'none' : 'straight',
       blend_mode: blackMp4Mode ? 'screen' : 'normal',
       clips,
       sfx_events: sfxEvents,
