@@ -599,6 +599,40 @@ def _remap_subtitle_styles(styles: list, boundaries: list[int]) -> list:
 
 
 _HIGHLIGHT_YELLOW_RGB = [1.0, 245 / 255, 137 / 255]
+_DEFAULT_SUBTITLE_FONT_PATH = "C:/Users/Administrator/AppData/Local/Microsoft/Windows/Fonts/思源宋体 Bold.otf"
+_DEFAULT_SUBTITLE_SHADOW = {
+    "alpha": 0.55,
+    "angle": 135.0,
+    "color": [0.0, 0.0, 0.0],
+    "diffuse": 0.05,
+    "distance": 8.0,
+    "thickness_projection_enable": False,
+}
+_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+
+
+def _apply_subtitle_style(styles: list, *, font_path: str | None, apply_shadow: bool) -> tuple[list, bool]:
+    if not font_path and not apply_shadow:
+        return styles, False
+    changed = False
+    updated = []
+    for style in styles:
+        if not isinstance(style, dict):
+            updated.append(style)
+            continue
+        copied = deepcopy(style)
+        if font_path:
+            font = copied.get("font")
+            if not isinstance(font, dict) or font.get("path") != font_path or font.get("id") != "":
+                copied["font"] = {"id": "", "path": font_path}
+                changed = True
+        if apply_shadow:
+            shadows = copied.get("shadows")
+            if not isinstance(shadows, list) or not shadows:
+                copied["shadows"] = [deepcopy(_DEFAULT_SUBTITLE_SHADOW)]
+                changed = True
+        updated.append(copied)
+    return updated, changed
 
 
 def _color_close(actual: object, expected: list[float]) -> bool:
@@ -626,8 +660,10 @@ def _recolor_highlight_styles(styles: list) -> tuple[list, bool]:
     return updated, changed
 
 
-def _clean_subtitles(draft: dict) -> dict:
+def _clean_subtitles(draft: dict, *, font_path: str | None = None, apply_shadow: bool = False) -> dict:
     stats = {"cleaned_texts": 0, "removed_commas": 0, "recolored_highlights": 0}
+    if font_path or apply_shadow:
+        stats["styled_texts"] = 0
     materials = draft.get("materials")
     rows = materials.get("texts") if isinstance(materials, dict) else None
     if not isinstance(rows, list):
@@ -659,6 +695,7 @@ def _clean_subtitles(draft: dict) -> dict:
 
         cleaned, boundaries = _clean_subtitle_text(text)
         recolored = False
+        styled = False
         if payload is None:
             if cleaned == text:
                 continue
@@ -668,7 +705,9 @@ def _clean_subtitles(draft: dict) -> dict:
             mapped = _remap_subtitle_styles(styles, boundaries) if isinstance(styles, list) else styles
             if isinstance(mapped, list) and row.get("id") in highlight_ids:
                 mapped, recolored = _recolor_highlight_styles(mapped)
-            if cleaned == text and mapped == styles and not recolored:
+            if isinstance(mapped, list) and (font_path or apply_shadow):
+                mapped, styled = _apply_subtitle_style(mapped, font_path=font_path, apply_shadow=apply_shadow)
+            if cleaned == text and mapped == styles and not recolored and not styled:
                 continue
             payload["text"] = cleaned
             if isinstance(styles, list):
@@ -679,16 +718,19 @@ def _clean_subtitles(draft: dict) -> dict:
             stats["removed_commas"] += text.count(",") + text.count("，")
         if recolored:
             stats["recolored_highlights"] += 1
+        if styled:
+            stats["styled_texts"] += 1
     return stats
 
 
-def clean_subtitles(draft_path: str | Path, out_path: str | Path | None = None) -> dict:
+def clean_subtitles(draft_path: str | Path, out_path: str | Path | None = None, *,
+                    font_path: str | None = None, apply_shadow: bool = False) -> dict:
     """Clean subtitle text and remap its half-open style ranges."""
     assert_jianying_closed()
     src = Path(draft_path).resolve()
     dst = Path(out_path).resolve() if out_path else src
     draft = assert_unencrypted_draft(src)
-    stats = _clean_subtitles(draft)
+    stats = _clean_subtitles(draft, font_path=font_path, apply_shadow=apply_shadow)
     if dst.parent != src.parent:
         _require_valid_draft(src, "源草稿校验失败")
         for kind in ("videos", "audios"):
@@ -764,6 +806,71 @@ def _pack_media(draft: dict, source_dir: Path) -> tuple[list, dict[Path, str]]:
     return rows, categories
 
 
+def _sync_packed_meta_info(source_dir: Path, staged: Path, out: Path, draft: dict,
+                           rows: list, destinations: dict[Path, Path]) -> int:
+    meta_src = source_dir / "draft_meta_info.json"
+    if not meta_src.is_file():
+        return 0
+    try:
+        meta = json.loads(meta_src.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        shutil.copyfile(meta_src, staged / meta_src.name)
+        return 0
+    if not isinstance(meta, dict):
+        shutil.copyfile(meta_src, staged / meta_src.name)
+        return 0
+
+    audio_ids = {row.get("id") for row in draft.get("materials", {}).get("audios", []) if isinstance(row, dict)}
+    seen_paths: set[str] = set()
+    library_items: list[dict] = []
+    for row, source in rows:
+        final_path = out / destinations[source]
+        posix_path = final_path.as_posix()
+        key = posix_path.casefold()
+        if key in seen_paths:
+            continue
+        seen_paths.add(key)
+        is_audio = row.get("id") in audio_ids
+        is_image = (not is_audio) and (
+            str(row.get("type", "")).casefold() == "photo" or final_path.suffix.lower() in _IMAGE_SUFFIXES
+        )
+        metetype = "music" if is_audio else ("photo" if is_image else "video")
+        raw_dur = row.get("duration")
+        duration_us = float(raw_dur) if isinstance(raw_dur, (int, float)) and not isinstance(raw_dur, bool) and raw_dur > 0 else 5_000_000.0
+        width = int(row.get("width")) if isinstance(row.get("width"), int) and row.get("width", 0) > 0 else (0 if is_audio else 1080)
+        height = int(row.get("height")) if isinstance(row.get("height"), int) and row.get("height", 0) > 0 else (0 if is_audio else 1920)
+        library_items.append({
+            "duration": duration_us,
+            "extra_info": final_path.name,
+            "file_Path": posix_path,
+            "height": height,
+            "md5": "",
+            "metetype": metetype,
+            "roughcut_time_range": {"duration": duration_us + 10_000.0, "start": 0},
+            "type": 0,
+            "width": width,
+        })
+
+    groups = meta.setdefault("draft_materials", [])
+    if isinstance(groups, list):
+        video_group = next((g for g in groups if isinstance(g, dict) and g.get("type") == 0), None)
+        if video_group is None:
+            video_group = {"type": 0, "value": []}
+            groups.insert(0, video_group)
+        video_group["value"] = library_items
+    if "draft_fold_path" in meta:
+        meta["draft_fold_path"] = out.as_posix()
+    if "draft_name" in meta:
+        meta["draft_name"] = out.name
+    if "tm_duration" in meta and isinstance(draft.get("duration"), int):
+        meta["tm_duration"] = draft["duration"]
+    (staged / meta_src.name).write_text(
+        json.dumps(meta, ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8",
+    )
+    return len(library_items)
+
+
 def _stage_packed_draft(draft: dict, source_dir: Path, staged: Path, out: Path,
                         rows: list, categories: dict[Path, str], *,
                         sync_draft_info: bool = True, copy_workers: int = 4) -> dict:
@@ -803,9 +910,7 @@ def _stage_packed_draft(draft: dict, source_dir: Path, staged: Path, out: Path,
         total_bytes += destination.stat().st_size
 
     content = staged / "draft_content.json"
-    meta = source_dir / "draft_meta_info.json"
-    if meta.is_file():
-        shutil.copyfile(meta, staged / meta.name)
+    meta_material_count = _sync_packed_meta_info(source_dir, staged, out, draft, rows, destinations)
 
     # Verify the same resource layout in-memory before publishing absolute paths at the final location.
     for row, source in rows:
@@ -825,12 +930,15 @@ def _stage_packed_draft(draft: dict, source_dir: Path, staged: Path, out: Path,
     if sync_draft_info:
         (staged / "draft_info.json").write_bytes(data)
     return {"files_by_category": files_by_category, "total_bytes": total_bytes,
+            "meta_materials_synced": meta_material_count,
             "sha256": hashlib.sha256(data).hexdigest()}
 
 
 def pack_draft(draft_path: str | Path, out_dir: str | Path, *,
                clean_subtitles: bool = True, repair_editable: bool = True,
-               sync_draft_info: bool = True, skip_process_check: bool = False, copy_workers: int = 4) -> dict:
+               sync_draft_info: bool = True, skip_process_check: bool = False,
+               subtitle_font_path: str | None = _DEFAULT_SUBTITLE_FONT_PATH,
+               subtitle_shadow: bool = True, copy_workers: int = 4) -> dict:
     """Publish a verified draft with one local copy of each referenced media file."""
     if copy_workers < 1:
         raise ValueError("copy_workers 必须 >= 1")
@@ -847,7 +955,11 @@ def pack_draft(draft_path: str | Path, out_dir: str | Path, *,
         raise ValueError("源草稿校验失败：" + "; ".join(src_check["problems"]))
     rows, categories = _pack_media(draft, src.parent)
     repair_stats = _repair_editable(draft) if repair_editable else {}
-    subtitle_stats = _clean_subtitles(draft) if clean_subtitles else {"cleaned_texts": 0, "removed_commas": 0}
+    subtitle_stats = (
+        _clean_subtitles(draft, font_path=subtitle_font_path, apply_shadow=subtitle_shadow)
+        if clean_subtitles
+        else {"cleaned_texts": 0, "removed_commas": 0}
+    )
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".draft-pack-", dir=out.parent) as staging:
         staged = Path(staging) / "draft"
@@ -981,11 +1093,17 @@ def main(argv: list[str] | None = None) -> int:
     clean = sub.add_parser("clean-subtitles", description="清理字幕逗号并重算样式范围。")
     clean.add_argument("draft")
     clean.add_argument("--out", help="可选输出路径，省略则原地原子更新")
+    clean.add_argument("--font-path", help="可选强制统一字幕字体路径（例如思源宋体 Bold.otf）")
+    clean.add_argument("--apply-shadow", action="store_true", help="为缺失阴影的字幕补齐标准投影")
     pack = sub.add_parser("pack-draft", description="将引用的素材分类复制到独立的剪映工程目录。")
     pack.add_argument("draft")
     pack.add_argument("--out-dir", required=True)
     pack.add_argument("--copy-workers", type=int, default=4, help="素材复制并发数（至少为 1，默认 4；机械硬盘可设为 1）")
     pack.add_argument("--skip-process-check", action="store_true", help="打包到外部暂存目录时跳过剪映进程检测")
+    pack.add_argument("--subtitle-font", default=_DEFAULT_SUBTITLE_FONT_PATH,
+                      help="打包时统一字幕字体路径（默认思源宋体 Bold；传空串可跳过）")
+    pack.add_argument("--subtitle-style", action=argparse.BooleanOptionalAction, default=True,
+                      help="打包时统一字幕字体与标准投影（默认开启）")
     for flag, help_text in (
         ("clean-subtitles", "清理字幕逗号"),
         ("repair-editable", "补齐剪映原生编辑字段"),
@@ -1015,11 +1133,14 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "repair-editable":
             result = repair_editable(args.draft, args.out)
         elif args.command == "clean-subtitles":
-            result = clean_subtitles(args.draft, args.out)
+            result = clean_subtitles(args.draft, args.out, font_path=args.font_path,
+                                     apply_shadow=args.apply_shadow)
         elif args.command == "pack-draft":
             result = pack_draft(args.draft, args.out_dir, clean_subtitles=args.clean_subtitles,
                                 repair_editable=args.repair_editable, sync_draft_info=args.sync_draft_info,
-                                skip_process_check=args.skip_process_check, copy_workers=args.copy_workers)
+                                skip_process_check=args.skip_process_check,
+                                subtitle_font_path=(args.subtitle_font or None) if args.subtitle_style else None,
+                                subtitle_shadow=args.subtitle_style, copy_workers=args.copy_workers)
         else:
             result = update_ledger(args.batch_dir, args.subject, args.episode, args.dst,
                                    [item for group in args.set for item in group], args.add_shot, args.reviewer)

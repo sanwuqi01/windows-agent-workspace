@@ -590,7 +590,19 @@ class DraftComposeTests(unittest.TestCase):
         self.assertEqual(result["cleaned_texts"], 1)
         self.assertEqual(result["removed_commas"], 1)
         self.assertGreater(result["repair_stats"]["fixed_segment_fields"], 0)
-        self.assertEqual((out / "draft_meta_info.json").read_bytes(), doc)
+        meta_out = json.loads((out / "draft_meta_info.json").read_text(encoding="utf-8"))
+        self.assertTrue(meta_out["kept"])
+        self.assertEqual(meta_out["draft_name"], out.name)
+        meta_group0 = next(g for g in meta_out["draft_materials"] if g["type"] == 0)["value"]
+        self.assertEqual(result["meta_materials_synced"], 10)
+        self.assertEqual(len(meta_group0), 10)
+        self.assertEqual({item["file_Path"] for item in meta_group0},
+                         {Path(row["path"]).as_posix() for row in json.loads((out / "draft_content.json").read_bytes())["materials"]["videos"]}
+                         | {Path(row["path"]).as_posix() for row in json.loads((out / "draft_content.json").read_bytes())["materials"]["audios"]})
+        meta_types = {Path(item["file_Path"]).name: item["metetype"] for item in meta_group0}
+        self.assertEqual(meta_types["voice.mp4"], "video")
+        self.assertEqual(meta_types["icon.png"], "photo")
+        self.assertEqual(meta_types["effect.wav"], "music")
         content = out / "draft_content.json"
         raw = content.read_bytes()
         self.assertEqual((out / "draft_info.json").read_bytes(), raw)
@@ -618,8 +630,43 @@ class DraftComposeTests(unittest.TestCase):
         self.assertEqual(set(copied), {Path(row["path"]) for row in packed.values()})
         self.assertEqual(result["total_bytes"], sum(path.stat().st_size for path in copied))
         shutil.rmtree(batch)
+
+    def test_pack_draft_applies_source_han_serif_font_and_shadow_by_default(self):
+        self.draft["materials"]["texts"] = [
+            {"id": "t1", "type": "subtitle", "content": json.dumps({
+                "text": "第一句，测试",
+                "styles": [{"range": [0, 6], "size": 14.0, "font": {"id": "6740435892441190919", "path": "D:"},
+                            "fill": {"content": {"solid": {"color": [1.0, 1.0, 1.0]}}}}],
+            }, ensure_ascii=False)},
+            {"id": "h1", "type": "text", "content": json.dumps({
+                "text": "重点词",
+                "styles": [{"range": [0, 3], "size": 16.1, "bold": True, "font": {"id": "", "path": "D:"},
+                            "fill": {"content": {"solid": {"color": [1.0, 0.15, 0.15]}}}}],
+            }, ensure_ascii=False)},
+        ]
+        self.draft["tracks"].append({"type": "text", "name": "字幕_01", "segments": [{"material_id": "t1"}]})
+        self.draft["tracks"].append({"type": "text", "name": "重点词强调", "segments": [{"material_id": "h1"}]})
+        self.write_draft()
+        out = self.root / "styled-pack"
+        result = pack_draft(self.draft_path, out)
+        self.assertEqual(result["styled_texts"], 2)
+        self.assertEqual(result["recolored_highlights"], 1)
+        texts = {row["id"]: row for row in json.loads((out / "draft_content.json").read_bytes())["materials"]["texts"]}
+        for tid in ("t1", "h1"):
+            self.assertEqual(texts[tid]["type"], "text")
+            style = json.loads(texts[tid]["content"])["styles"][0]
+            self.assertEqual(style["font"], {
+                "id": "",
+                "path": "C:/Users/Administrator/AppData/Local/Microsoft/Windows/Fonts/思源宋体 Bold.otf",
+            })
+            self.assertEqual(len(style["shadows"]), 1)
+            self.assertEqual(style["shadows"][0]["alpha"], 0.55)
+        hl_color = json.loads(texts["h1"]["content"])["styles"][0]["fill"]["content"]["solid"]["color"]
+        self.assertAlmostEqual(hl_color[0], 1.0, places=4)
+        self.assertAlmostEqual(hl_color[1], 245 / 255, places=4)
+        self.assertAlmostEqual(hl_color[2], 137 / 255, places=4)
         shutil.rmtree(self.source)
-        self.assertTrue(verify_draft(content)["ok"])
+        self.assertTrue(verify_draft(out / "draft_content.json")["ok"])
 
     def test_pack_draft_cli_switches_and_staging_cleanup(self):
         self.draft["materials"]["texts"] = [{"content": "甲,乙"}]

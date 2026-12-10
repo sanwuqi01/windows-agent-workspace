@@ -180,9 +180,10 @@ class PipelineComposeTests(unittest.TestCase):
                 serial_checked.pop("sha256")
                 self.assertTrue(checked["ok"])
                 self.assertEqual(checked, serial_checked)
-                self.assertEqual((out / "draft_meta_info.json").read_bytes(),
-                                 (self.source / "draft_meta_info.json").read_bytes())
                 if packed:
+                    meta_out = json.loads((out / "draft_meta_info.json").read_text(encoding="utf-8"))
+                    meta_group0 = next(g for g in meta_out["draft_materials"] if g["type"] == 0)["value"]
+                    self.assertEqual(len(meta_group0), 8)
                     resources = sorted(p.relative_to(out) for p in (out / "Resources").rglob("*") if p.is_file())
                     self.assertEqual(len(resources), 8)
                     for resource in resources:
@@ -190,6 +191,8 @@ class PipelineComposeTests(unittest.TestCase):
                         self.assertFalse((out / resource).samefile(serial_packed / resource))
                     self.assertFalse((out / resources[0]).samefile(self.source / "voice.mp4"))
                 else:
+                    self.assertEqual((out / "draft_meta_info.json").read_bytes(),
+                                     (self.source / "draft_meta_info.json").read_bytes())
                     self.assertFalse((out / "voice.mp4").samefile(self.source / "voice.mp4"))
         self.assertEqual(self.draft.read_bytes(), self.original)
         self.assertEqual((self.source / "draft_info.json").read_bytes(), b'{"older":true}')
