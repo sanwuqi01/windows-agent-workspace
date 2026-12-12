@@ -55,16 +55,16 @@ def selection(job, choice, mode, note, library):
         if set(icons) == {"asset"}:
             _, title = library.image(icons["asset"])
             text += "只复用已选图标「" + title + "」，在原词匹配处使用一次，不生新图。"
-        elif (set(icons) == {"style", "limit"} and isinstance(icons["style"], str)
-              and icons["style"] in studio_icons.STYLES and type(icons["limit"]) is int
-              and icons["limit"] in (1, 3, 5, 8)):
+        elif (set(icons) == {"style"} and isinstance(icons["style"], str)
+              and icons["style"] in studio_icons.STYLES):
             if re.search(r"离线|(?:只|仅)(?:用|做|需)?(?:缓存|预检|规划|检查|计划)|\boffline\b|"
                          r"(?:不|勿|禁止|无需)(?:要|需|需要|允许|调用|使用|再|重新|自动){0,3}"
                          r"(?:联网|付费|生图|补图|生成新图|混元|云端)", note, re.I):
                 raise ValueError("自动配图可能需要联网。请点「选图」复用已有图片，或取消混元图标。")
-            text += f"图标风格「{studio_icons.STYLES[icons['style']]}」，最多 {icons['limit']} 个，按需补图。"
+            text += (f"图标风格「{studio_icons.STYLES[icons['style']]}」。通读整期定稿字幕，"
+                     "只给值得用图解释的重点词配图，按内容和画面空档决定数量，不凑数。")
         else:
-            raise ValueError("图标来源、风格或数量无效")
+            raise ValueError("请重新打开工作台，选择图标风格或已有图片")
     elif icons is not None:
         raise ValueError("未选混元图标")
     if note.strip():
@@ -93,9 +93,18 @@ def instructions(choice):
         lines.append("只写 底稿/draft_content.json 和相同的 底稿/draft_info.json，保留原音，不要预先生成 工程包，"
                      "不要预先放入混元或文字动效轨。其余打包由工作台完成。")
     if "icons" in names:
-        lines.append("通读定稿 SRT，按 F:/agent/hunyuan-icon-gen/AGENT.md 写 icon_brief.json。每项必须包含 "
+        lines.append("通读整期定稿 SRT，按 F:/agent/hunyuan-icon-gen/AGENT.md 写 icon_brief.json。"
+                     "用 free-windows --duration <剪后秒数> --draft <底稿路径> 核对空档内的原词，"
+                     "避开空镜、重拍和人名条。工作台会在渲染后跳过与文字动效重叠的提案。")
+        if "asset" in choice["icons"]:
+            lines.append("只为所选图片提议一次最匹配的出场，找不到匹配原词就留空。")
+        else:
+            lines.append("先提炼能帮助观众理解内容的重点词，再从中选适合用单个物件表达的词。"
+                         "图标数量由内容和画面空档决定，不按时长、重点词文字轨的密度或以往任务的数量配额排图。"
+                         "同一处只选最重要的词，重复提及不必重复出图。")
+        lines.append("每项必须包含 "
                      "concept_id、keyword（单个原词）、noun（一个具象物件）、subtitle_ref、start_s、duration_s 和 corner，"
-                     "结合人物留白选侧。没有匹配原词或干净空档时写空 items 和原因，不凑数。"
+                     "结合人物留白选侧。没有合适的重点词或干净空档时写空 items 和原因，不凑数。"
                      "不写 source、prompt、网址或密钥。不得调用生图工具。")
     lines.append("完成上述选中步骤后返回 done。后续自动合成不需要你等待或询问。")
     return "\n".join(lines)
@@ -130,8 +139,10 @@ def render_motion(srt, folder, pack, config):
 def placements(directory, draft, options, library, motion):
     brief = jobs.read(directory / "icon_brief.json")
     items = brief.get("items")
-    if not isinstance(items, list) or len(items) > options.get("limit", 1):
-        raise ValueError("图标提案超过选定数量，未提交生图")
+    if not isinstance(items, list):
+        raise ValueError("图标提案需要 items 数组，没有合适的重点词时可留空")
+    if "asset" in options and len(items) > 1:
+        raise ValueError("手选图片只复用一次，请保留最匹配的出场位置")
     style = options.get("style", studio_icons.TOKENS["default_style"])
     if any(not isinstance(item, dict) or not item.get("keyword") or not item.get("noun")
            or not all(k in item for k in ("concept_id", "start_s", "duration_s", "subtitle_ref"))
@@ -229,7 +240,7 @@ def finish(directory, choice, library, progress):
             count = result["icons"]["count"]
             report["icons"] = count
             report["icon_words"] = [item["keyword"] for item in jobs.read(path)["items"]]
-            progress("混元图标", f"上轨 {count} 个" if count else "无匹配空档，未上图")
+            progress("混元图标", f"上轨 {count} 个" if count else "没有合适的重点词或画面空档，未配图")
         progress("合成工程包", "已打包")
     jobs.atomic(directory / "制作记录.json", report)
     return report

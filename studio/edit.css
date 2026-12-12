@@ -135,9 +135,6 @@
 #editPanel select {
   flex: 1;
 }
-#editPanel #editLimit {
-  flex: 0 0 106px;
-}
 #editPanel #chooseArt {
   margin-left: auto;
 }

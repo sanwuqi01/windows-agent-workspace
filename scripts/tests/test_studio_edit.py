@@ -68,17 +68,43 @@ class StudioEditTests(unittest.TestCase):
         text, _, _ = edit.selection(self.job, self.pick, "work", "", self.library)
         self.assertIn("只复用", text)
         for invalid in (dict(video="../一号.mp4"), dict(features=["icons"]), dict(pack="unknown"),
-                        dict(icons=dict(style="watercolor", limit=99)), dict(icons=dict(asset=str(self.proof))),
+                        dict(icons=dict(style="watercolor", limit=8)), dict(icons=dict(asset=str(self.proof))),
                         dict(icons=dict(asset=self.asset, style="watercolor")), dict(features=["draft", "draft"])):
             with self.assertRaises(ValueError):
                 edit.selection(self.job, dict(self.pick, **invalid), "work", "", self.library)
-        auto = dict(self.pick, icons=dict(style="watercolor", limit=3))
+        auto = dict(self.pick, icons=dict(style="watercolor"))
         for note in ("离线剪辑", "请不要联网", "仅规划", "不自动生图"):
             with self.assertRaisesRegex(ValueError, "选图"):
                 edit.selection(self.job, auto, "work", note, self.library)
         self.proof.write_bytes(b"broken")
         with self.assertRaises(ValueError):
             self.library.image(self.asset)
+
+    def test_automatic_icons_follow_the_brief_and_available_subtitle_windows(self):
+        auto = dict(self.pick, icons=dict(style="watercolor"))
+        text, _, _ = edit.selection(self.job, auto, "work", "", self.library)
+        self.assertNotIn("最多", text)
+        base = self.t.fixture.base
+        words = ["手机", "药瓶", "体温计", "听诊器", "胶囊", "红细胞", "血压计", "信封", "水杯", "苹果"]
+        texts, segments, items = [], [], []
+        for index, word in enumerate(words):
+            start = 1 + index * 5
+            texts.append(dict(id=word, content=json.dumps(dict(text=word))))
+            segments.append(dict(material_id=word, target_timerange=dict(start=start * 1000000, duration=2000000)))
+            items.append(dict(concept_id=f"item{index}", keyword=word, noun=word, subtitle_ref=word,
+                              start_s=start, duration_s=2))
+        draft = dict(duration=60000000, materials=dict(texts=texts),
+                     tracks=[dict(type="text", name="字幕", segments=segments)])
+        manifest = base / "motion.json"
+        jobs.atomic(manifest, dict(clips=[dict(id="m", start_s=6, duration_s=2)]))
+        for proposal in ([], items[:1], items):
+            jobs.atomic(base / "icon_brief.json", dict(items=proposal))
+            path, skipped = edit.placements(base, draft, auto["icons"], self.library, manifest)
+            expected = [row["keyword"] for row in proposal if row["keyword"] != "药瓶"]
+            self.assertEqual([row["keyword"] for row in jobs.read(path)["items"]], expected)
+            self.assertEqual(skipped, ["药瓶"] if proposal == items else [])
+        with self.assertRaisesRegex(ValueError, "只复用一次"):
+            edit.placements(base, draft, self.pick["icons"], self.library, None)
 
     def test_overlap_skips_icon_and_bad_keyword_is_rejected(self):
         base = self.t.fixture.base

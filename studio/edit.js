@@ -32,15 +32,13 @@ window.editPanel = (() => {
    <div id="editSettings">
     <div id="motionSetting"><span>文字模板</span><select id="editPack" aria-label="文字动效模板"></select><button class="link" id="lookMotion">预览选版</button></div>
     <div id="iconSetting"><span>混元图标</span><select id="editStyle" aria-label="混元图标风格"></select>
-      <select id="editLimit" aria-label="图标上限"><option value="1">最多 1 个</option><option selected value="3">最多 3 个</option><option value="5">最多 5 个</option><option value="8">最多 8 个</option></select>
       <button id="chooseArt" class="link">选图</button></div>
     <div id="reuseInfo" hidden><img alt="已选图标"><b></b><button class="link" id="autoArt">改用自动配图</button></div>
    </div>
    <div id="bundleHint"></div>
  </div>`;
   const pack = el("editPack"),
-    style = el("editStyle"),
-    limit = el("editLimit");
+    style = el("editStyle");
   for (const [id, name] of Object.entries(packNames)) pack.add(new Option(name, id));
   let features = new Set(),
     job,
@@ -99,7 +97,6 @@ window.editPanel = (() => {
   }
   pack.onchange = () => commit();
   style.onchange = () => commit();
-  limit.onchange = () => commit();
   el("lookMotion").onclick = () => {
     window.desktopMotion?.open();
     const frame = document.querySelector("#motion-dialog[open] iframe");
@@ -260,7 +257,6 @@ window.editPanel = (() => {
         style.replaceChildren();
         for (const [id, name] of Object.entries(item?.icon_styles || {})) style.add(new Option(name, id));
         style.value = item?.icon_default || "";
-        limit.value = "3";
       }
     },
     clear,
@@ -291,7 +287,6 @@ window.editPanel = (() => {
       el("motionSetting").hidden = !features.has("motion");
       el("iconSetting").hidden = !features.has("icons") || !!art;
       el("reuseInfo").hidden = !features.has("icons") || !art;
-      style.hidden = limit.hidden = !!art;
       if (art) {
         const img = el("reuseInfo").querySelector("img");
         if (img.getAttribute("src") !== "icon/" + art.asset) img.src = "icon/" + art.asset;
@@ -300,7 +295,7 @@ window.editPanel = (() => {
       el("bundleHint").textContent = features.has("icons")
         ? art
           ? "混元图标仅复用所选图片，不生成新图。"
-          : "优先用缓存，执行时按需调用混元。"
+          : "Agent 按字幕重点和画面空档配图，优先用缓存，缺图再生成。"
         : "";
     },
     motion(id) {
@@ -330,7 +325,7 @@ window.editPanel = (() => {
         icons: features.has("icons")
           ? art
             ? { asset: art.asset }
-            : { style: style.value, limit: Number(limit.value) }
+            : { style: style.value }
           : null,
       };
     },
