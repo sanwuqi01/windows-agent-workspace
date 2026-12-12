@@ -107,6 +107,16 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.video.read_bytes(), b"original")
         self.assertFalse(list(self.fixture.box.iterdir()))
 
+    def test_files_survive_ambiguous_receipts_without_enabling_import(self):
+        state = self.execute(self.package, outcome="chat")
+        self.assertEqual(state["status"], "files_ready")
+        self.assertEqual(len(state["artifacts"]), 2)
+        self.assertNotIn("proof", state)
+        self.assertIn("未明确标记完成", self.agent.public()[self.key]["messages"][-1]["text"])
+        state = self.execute(lambda d, _: (d / "选片单.md").write_text("01"), outcome="waiting")
+        self.assertEqual(state["status"], "needs_input")
+        self.assertEqual(state["artifacts"], ["选片单.md"])
+
     def test_waiting_and_unsubstantiated_completion(self):
         state = self.execute(lambda *_: None, outcome="waiting")
         self.assertEqual(state["status"], "needs_input")

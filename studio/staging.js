@@ -34,7 +34,13 @@ window.studioStage = (() => {
     const s = current;
     const hasDraft = s.conflict === "草稿箱已有此项目";
     const status =
-      s.status === "ready" && s.conflict ? (hasDraft ? "草稿箱已有项目" : "暂不可导入") : names[s.status];
+      s.status === "needs_input" && s.artifacts?.length
+        ? "已有产物 · 待确认"
+        : s.status === "ready" && s.conflict
+          ? hasDraft
+            ? "草稿箱已有项目"
+            : "暂不可导入"
+          : names[s.status];
     const canImport =
       !submitting && !s.busy && s.status === "ready" && !s.conflict && !error.startsWith("进度连接中断");
     const count = s.steps.filter((r) => r.status === "done").length;
@@ -45,7 +51,9 @@ window.studioStage = (() => {
         ? {
             idle: "打开 DSH 对话，写下制作要求，先检查原片再按计划执行。",
             intake_done: "工作副本已生成，可以继续向 DSH 派工。",
-            needs_input: "请打开 DSH 对话补充要求或选片。",
+            needs_input: s.artifacts?.length
+              ? "本轮已生成文件，请查看下方产物和 DSH 回复中的待确认项。"
+              : "请打开 DSH 对话补充要求或选片。",
             files_ready: "请查看下方产物。尚未生成可导入的草稿。",
           }[s.status]
         : "") ||
