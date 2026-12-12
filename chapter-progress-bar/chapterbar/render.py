@@ -1,4 +1,4 @@
-"""Pillow 逐帧渲染：五格等宽、白底条、蓝填充在文字下层、末帧全满。
+"""五段等宽章节条。支持透明细线、当前章名和旧版整格填充。
 
 内存策略：文字层每格只预渲染一次（RGBA），每帧只按时间算进度、贴填充、贴文字层，
 逐帧直接写进 FFmpeg 管道，不把整段帧堆在内存里（16s@30fps=480 帧也只占一帧内存）。
@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import Iterator
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .errors import ConfigError
 from .model import Plan
@@ -203,7 +203,7 @@ def layout_title(
     """
     cell_w = style.cell_width
     bar_h = style.bar_height
-    max_width = cell_w - 2 * style.text_padding
+    max_width = style.title_width
     if max_width <= 0:
         raise TextOverflowError(
             f"第 {index} 段：格宽 {cell_w}px 减掉 text_padding 后没有可用宽度"
@@ -211,7 +211,7 @@ def layout_title(
     lines = lines if lines is not None else wrap_text(font, title, max_width)
     if len(lines) > MAX_LINES:
         raise TextOverflowError(
-            f"第 {index} 段标题「{title}」在 {style.font_size}px 字号 / {max_width}px 格宽下"
+            f"第 {index} 段标题「{title}」在 {style.title_size}px 字号 / {max_width}px 格宽下"
             f"排成 {len(lines)} 行（{lines}），超过 {MAX_LINES} 行；"
             "请缩短标题、减小 font_size 或加大 width"
         )
@@ -221,8 +221,12 @@ def layout_title(
             raise TextOverflowError(
                 f"第 {index} 段标题「{title}」单行「{line}」宽 {width:.1f}px，超出可用 {max_width}px"
             )
-    ascent, descent = font.getmetrics()
-    line_h = ascent + descent
+    if style.layout != "classic":
+        # Use the visible ink box for labels, without reserving an entire
+        # typographic line of descenders above the thin progress rail.
+        line_h = max(font.getbbox(line)[3] - font.getbbox(line)[1] for line in lines)
+    else:
+        line_h = sum(font.getmetrics())
     block_h = line_h * len(lines) + style.line_gap * (len(lines) - 1)
     if block_h > bar_h - 2 * max(0, style.text_padding // 2):
         raise TextOverflowError(
@@ -235,31 +239,44 @@ def layout_title(
 class BarRenderer:
     """把 chapters + style 变成逐帧 RGB 位图。"""
 
-    def __init__(self, style: Style, plan: Plan):
+    def __init__(self, style: Style, plan: Plan, *, transparent: bool = False):
         if not plan.has_times:
             raise ConfigError("chapters.json 缺少 start/end，先跑 align 生成时码再渲染")
         self.style = style
         self.plan = plan
+        self.transparent = transparent
+        if transparent and style.layout == "classic":
+            raise ConfigError("透明 MOV 需要 line 或 focus 排版")
         self.duration = float(plan.chapters[-1].end or 0.0)
         if self.duration <= 0:
             raise ConfigError("成片时长必须为正")
-        self.font = load_font(style.font_path, style.font_size)
+        self.font = load_font(style.font_path, style.title_size)
 
         titles = "".join(ch.title for ch in plan.chapters)
-        missing = missing_glyphs(self.font, titles, style.font_size)
+        missing = missing_glyphs(self.font, titles, style.title_size)
         if missing:
             raise ConfigError(
                 f"字体 {style.font_path} 缺少这些字的字形：{' '.join(missing)}；"
                 "换一个含中文字形的字体（如 C:/Windows/Fonts/msyh.ttc）"
             )
 
-        self._size = (style.width, style.height)
+        self.strip_height = style.height + (round(style.height * .65) if transparent else 0)
+        self.output_height = 2 * round(style.width * 8 / 9) if transparent else style.height
+        if self.strip_height > self.output_height:
+            raise ConfigError("章节条超出竖屏画布高度")
+        self._size = (style.width, self.strip_height)
         self._background = style.rgb("background")
         self._cell_rgb = style.rgb("cell")
         self._progress_rgb = style.rgb("progress")
         self._text_rgba = style.rgb("text") + (255,)
         self._stroke_rgba = style.rgb("stroke") + (255,)
         self._border_rgb = style.rgb("cell_border") if style.cell_border else None
+        self._bytes_cache: dict[tuple[int, ...], bytes] = {}
+        self._bytes_cache_limit = 16
+        if style.layout != "classic":
+            self._labels = [layout_title(style, self.font, c.title, c.index, c.lines) for c in plan.chapters]
+            self._bases: dict[int, Image.Image] = {}
+            return
         self._layers = [self._build_layer(ch.title, ch.index, ch.lines) for ch in plan.chapters]
         self._fill_mask = self._build_fill_mask()
         self._fill_layer = (
@@ -267,8 +284,6 @@ class BarRenderer:
             if self._fill_mask is not None
             else None
         )
-        self._bytes_cache: dict[tuple[int, ...], bytes] = {}
-        self._bytes_cache_limit = 16
 
     # ---- 预渲染 ---------------------------------------------------------
     def _build_layer(self, title: str, index: int, lines: list[str] | None) -> _CellLayer:
@@ -308,6 +323,62 @@ class BarRenderer:
         )
         return mask
 
+    def _rail(self, index: int) -> tuple[int, int]:
+        s = self.style
+        left = s.width - s.padding - 5 * s.rail_width - 4 * s.gap if s.layout == "focus" else s.padding
+        y = s.height * (.65 if s.layout == "focus" else .94) if self.transparent else (
+            s.height * (.50 if s.layout == "focus" else .86))
+        return left + index * (s.rail_width + s.gap), round(y)
+
+    def _minimal_base(self, active: int) -> Image.Image:
+        s = self.style
+        base = Image.new("RGBA", self._size, (15, 21, 31) if self.transparent else self._background)
+        if self.transparent:
+            # A smooth fade keeps the ink legible over both white coats and dark footage.
+            ramp = Image.new("L", (1, self.strip_height))
+            samples = (y / (self.strip_height - 1) for y in range(self.strip_height))
+            ramp.putdata([round(160 * (1 - u * u * (3 - 2 * u))) for u in samples])
+            base.putalpha(ramp.resize(self._size))
+        ink = Image.new("RGBA", self._size)
+        draw = ImageDraw.Draw(ink)
+        fg = (255, 255, 255) if self.transparent else s.rgb("text")
+        accent = s.rgb("overlay_accent") if self.transparent else self._progress_rgb
+        muted = fg + (194 if self.transparent else 164,)
+        for i, lines in enumerate(self._labels):
+            if s.layout == "focus" and i != active:
+                continue
+            x, y = self._rail(i)
+            if s.layout == "focus":
+                divider = s.padding + round(2.05 * s.title_size)
+                draw.text((s.padding, y), f"{i + 1:02d}", font=self.font, anchor="lm", fill=accent)
+                draw.line((divider, y - s.title_size // 3, divider, y + s.title_size // 3),
+                          fill=fg + (125,), width=2)
+                cx, cy = divider + round(.72 * s.title_size), y
+                color = fg
+            else:
+                cx = x + s.rail_width // 2
+                cy = y - round(s.height * .44)
+                color = accent if i == active else muted
+            boxes = [self.font.getbbox(line) for line in lines]
+            top = cy - (sum(b - t for _, t, _, b in boxes) + s.line_gap * (len(lines) - 1)) // 2
+            for line, (l, t, r, b) in zip(lines, boxes):
+                left = cx if s.layout == "focus" else cx - (r - l) // 2
+                draw.text((left - l, top - t), line, font=self.font, fill=color)
+                top += b - t + s.line_gap
+        if self.transparent:
+            shadow = Image.new("RGBA", self._size, (0, 0, 0, 0))
+            shadow.putalpha(ink.getchannel("A").filter(ImageFilter.GaussianBlur(3)).point(lambda a: a * .65))
+            base.alpha_composite(shadow, dest=(0, 2))
+        for i in range(5):
+            x, y = self._rail(i)
+            draw.line((x, y, x + s.rail_width - 1, y), fill=fg + (78 if self.transparent else 45,),
+                      width=max(2, round(s.width / 216)))
+        base.alpha_composite(ink)
+        return base if self.transparent else base.convert("RGB")
+
+    def _active(self, t: float) -> int:
+        return next((i for i, ch in enumerate(self.plan.chapters) if t < ch.end), 4)
+
     # ---- 进度与帧 -------------------------------------------------------
     @property
     def frame_count(self) -> int:
@@ -326,14 +397,25 @@ class BarRenderer:
         return (t - start) / (end - start)
 
     def _fill_widths(self, t: float) -> tuple[int, ...]:
-        cell_w = self.style.cell_width
+        cell_w = self.style.rail_width
         return tuple(
             max(0, min(int(round(self.progress(index, t) * cell_w)), cell_w))
             for index in range(len(self.plan.chapters))
         )
 
-    def _render_widths(self, widths: tuple[int, ...]) -> Image.Image:
+    def _render_widths(self, widths: tuple[int, ...], active: int) -> Image.Image:
         style = self.style
+        if style.layout != "classic":
+            if active not in self._bases:
+                self._bases[active] = self._minimal_base(active)
+            image = self._bases[active].copy()
+            draw = ImageDraw.Draw(image)
+            accent = style.rgb("overlay_accent") if self.transparent else self._progress_rgb
+            for index, px in enumerate(widths):
+                if px:
+                    x, y = self._rail(index)
+                    draw.line((x, y, x + px - 1, y), fill=accent, width=max(2, round(style.width / 216)))
+            return image
         image = Image.new("RGB", self._size, self._background)
         draw = ImageDraw.Draw(image)
         fill_layer = self._fill_layer
@@ -366,18 +448,21 @@ class BarRenderer:
 
     def render(self, t: float) -> Image.Image:
         """渲染时刻 t 的一帧（t 为「该帧覆盖到的时刻」，末帧传 duration 即全满）。"""
-        return self._render_widths(self._fill_widths(t))
+        return self._render_widths(self._fill_widths(t), self._active(t))
 
     def render_rgb_bytes(self, t: float) -> bytes:
-        """渲染时刻 t 的 rgb24 原始字节，相同填充宽度的连续帧直接复用缓存。"""
+        """渲染时刻 t 的 RGB 或 RGBA 原始字节，相同章节和填充宽度的连续帧直接复用缓存。"""
         widths = self._fill_widths(t)
-        cached = self._bytes_cache.get(widths)
+        active = self._active(t)
+        # A rounded fill may reach 100% one frame before the title actually changes.
+        key = (active, *widths)
+        cached = self._bytes_cache.get(key)
         if cached is not None:
             return cached
-        raw = self._render_widths(widths).tobytes()
+        raw = self._render_widths(widths, active).tobytes()
         if len(self._bytes_cache) >= self._bytes_cache_limit:
             self._bytes_cache.pop(next(iter(self._bytes_cache)))
-        self._bytes_cache[widths] = raw
+        self._bytes_cache[key] = raw
         return raw
 
     def frame_time(self, frame_index: int) -> float:
@@ -404,7 +489,7 @@ class BarRenderer:
             yield frame_index, t, self.render(t)
 
     def frame_bytes_between(self, start: float, end: float) -> Iterator[tuple[int, float, bytes]]:
-        """只渲染 [start, end) 区间的 rgb24 原始字节（复用相同进度宽度的帧缓存）。"""
+        """只渲染 [start, end) 区间的 RGB 或 RGBA 原始字节（复用帧缓存）。"""
         first = max(0, int(round(start * self.style.fps)))
         last = min(self.frame_count, int(round(end * self.style.fps)))
         for frame_index in range(first, last):

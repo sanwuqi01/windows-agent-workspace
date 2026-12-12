@@ -2,22 +2,24 @@
   "width": 1080,
   "height": 112,
   "fps": 30,
-  "background": "#FFFFFF",
-  "cell": "#FFFFFF",
-  "progress": "#1E6FFF",
-  "text": "#1B1B1B",
+  "background": "#F7F8F8",
+  "cell": "#F7F8F8",
+  "progress": "#175672",
+  "text": "#374658",
   "stroke": "#FFFFFF",
   "font": {
-    "path": "C:/Windows/Fonts/msyh.ttc"
+    "path": "C:/Windows/Fonts/msyhbd.ttc"
   },
   "font_size": 30,
-  "padding": 8,
-  "gap": 6,
-  "line_gap": 4,
-  "stroke_width": 2,
-  "corner_radius": 4,
+  "padding": 42,
+  "gap": 14,
+  "line_gap": 6,
+  "stroke_width": 0,
+  "corner_radius": 0,
   "cell_border": "#D8DEE9",
-  "cell_border_width": 1,
-  "text_padding": 6,
-  "letter_spacing": 0
+  "cell_border_width": 0,
+  "text_padding": 2,
+  "letter_spacing": 0,
+  "layout": "focus",
+  "overlay_accent": "#FFD3AE"
 }

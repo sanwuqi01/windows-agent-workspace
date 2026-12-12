@@ -263,6 +263,7 @@ class ProductionTests(unittest.TestCase):
         draft = read(first["compose"]["outputs"]["draft"])
         self.assertEqual([t["name"] for t in draft["tracks"]], ["主轨", "AI空镜", "章节进度条", "医生人名条"])
         video = read(first["chapter"]["outputs"]["clips"])[0]["path"]
+        self.assertEqual(Path(video).suffix, ".mov")
         subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", video, "-f", "null", "-"], check=True)
         write(self.base / "doctor.json", {"name": "乙丙", "org": "演示科室", "title": "医师"})
         again = self.invoke("resume")

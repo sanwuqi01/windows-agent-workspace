@@ -1,9 +1,4 @@
-"""FFmpeg 管道编码 + ffprobe 自检。
-
-产物要求：窄条不透明 H.264 / yuv420p / 无音轨；不带遮挡口播的整幅黑底。
-所以编码参数固定 `-an`（无音轨）、`-pix_fmt yuv420p`，并且渲染出来就是条带本身，
-不做任何背景垫片。
-"""
+"""Encode a silent H.264 strip or a straight-alpha PNG MOV anchored at the top."""
 
 from __future__ import annotations
 
@@ -65,13 +60,24 @@ def encode(
     crf: int = 18,
     preset: str | None = None,
     total_frames: int | None = None,
+    alpha_canvas_height: int | None = None,
 ) -> Path:
-    """把 RGB 帧逐帧写进 ffmpeg stdin，编码成无音轨 MP4。"""
+    """Pipe only the rendered strip. FFmpeg pads transparent rows for the portrait overlay."""
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists():
         raise RenderError(f"目标文件已存在，不覆盖：{out}（换新文件名或显式 --overwrite）")
     preset = preset or default_preset()
+    alpha = alpha_canvas_height is not None
+    if alpha and (out.suffix.lower() != ".mov" or alpha_canvas_height < height):
+        raise RenderError("透明章节条需要 .mov 输出和足够的画布高度")
+    fmt = "rgba" if alpha else "rgb24"
+    output_args = ([
+        "-vf", f"pad={width}:{alpha_canvas_height}:0:0:color=black@0",
+        "-c:v", "png", "-compression_level", "1", "-pix_fmt", "rgba",
+    ] if alpha else [
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf), "-preset", preset,
+    ])
     err_file = tempfile.TemporaryFile()
 
     cmd = [
@@ -83,7 +89,7 @@ def encode(
         "-f",
         "rawvideo",
         "-pix_fmt",
-        "rgb24",
+        fmt,
         "-s",
         f"{width}x{height}",
         "-r",
@@ -91,14 +97,7 @@ def encode(
         "-i",
         "-",
         "-an",
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-crf",
-        str(crf),
-        "-preset",
-        preset,
+        *output_args,
         "-movflags",
         "+faststart",
         str(out),
@@ -108,17 +107,18 @@ def encode(
     written = 0
     pipe_broken = False
     failure: BaseException | None = None
-    expected_bytes = width * height * 3
+    expected_bytes = width * height * (4 if alpha else 3)
     try:
         for frame in frames:
             if isinstance(frame, (bytes, bytearray, memoryview)):
                 if len(frame) != expected_bytes:
-                    raise RenderError(f"帧字节数 {len(frame)} 与配置 {width}x{height} rgb24 ({expected_bytes}) 不一致")
+                    raise RenderError(f"帧字节数 {len(frame)} 与配置 {width}x{height} {fmt} ({expected_bytes}) 不一致")
                 proc.stdin.write(frame)
             else:
                 if frame.size != (width, height):
                     raise RenderError(f"帧尺寸 {frame.size} 与配置 {width}x{height} 不一致")
-                rgb = frame if frame.mode == "RGB" else frame.convert("RGB")
+                mode = "RGBA" if alpha else "RGB"
+                rgb = frame if frame.mode == mode else frame.convert(mode)
                 proc.stdin.write(rgb.tobytes())
             written += 1
     except BrokenPipeError:
@@ -205,8 +205,9 @@ def verify(
     fps: int,
     duration: float,
     tolerance_frames: int = FRAME_TOLERANCE,
+    transparent: bool = False,
 ) -> tuple[dict, list[str]]:
-    """按任务单验收项检查：尺寸、帧率、时长（≤1 帧误差）、无音轨、H.264/yuv420p。"""
+    """检查尺寸、帧率、时长、无音轨、编码和像素格式。"""
     info = probe(path)
     problems: list[str] = []
     if info["width"] != width or info["height"] != height:
@@ -224,10 +225,11 @@ def verify(
         )
     if info["has_audio"]:
         problems.append(f"不应有音轨，实际有 {info['audio_streams']} 条")
-    if info["codec"] != "h264":
-        problems.append(f"编码不是 H.264：{info['codec']}")
-    if info["pix_fmt"] != "yuv420p":
-        problems.append(f"像素格式不是 yuv420p：{info['pix_fmt']}")
+    codec, pixel_format = ("png", "rgba") if transparent else ("h264", "yuv420p")
+    if info["codec"] != codec:
+        problems.append(f"编码不是 {codec}：{info['codec']}")
+    if info["pix_fmt"] != pixel_format:
+        problems.append(f"像素格式不是 {pixel_format}：{info['pix_fmt']}")
     return info, problems
 
 

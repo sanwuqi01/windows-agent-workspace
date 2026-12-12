@@ -21,7 +21,7 @@
 | 透明背景多方向重点词纯文字排版（`#FFF589` + 10种逐段差异动效 + 从容慢节奏 + 防裁切自适应） | `kinetic-typography\run.cmd` | `kinetic-typography\AGENT.md` · `kinetic-typography\tokens.json` |
 | 高级感通用文字动效音效库与剪映自动上轨（联动 `kinetic_manifest.json`，零手动贴音效） | `kinetic-sfx\run.cmd` | `kinetic-sfx\AGENT.md` · `kinetic-sfx\catalog.json` |
 | 腾讯混元 v3 口播图标（动态密度、空镜与重拍避让、跨期缓存、512px RGBA） | `hunyuan-icon-gen\run.cmd compile` → `inject --auto-generate --shared-cache` | `hunyuan-icon-gen\AGENT.md` · `hunyuan-icon-gen\tokens.json` |
-| 五段章节进度条窄条 MP4（**严禁多期合并成一条**，每期独立对齐本期字幕生成 1 条分段铺轨） | `chapter-progress-bar\run.cmd` | `chapter-progress-bar\AGENT.md` |
+| 五段章节进度条透明 MOV，默认左侧当前章名、右侧五段短线（**严禁多期合并成一条**，每期独立对齐本期字幕生成 1 条分段铺轨） | `chapter-progress-bar\run.cmd` | `chapter-progress-bar\AGENT.md` |
 | 医生人名条，输出透明 RGBA PNG，铺独立轨 `render_index=11200`，用 `avoid_ranges` 联动图标避让 | `namebar\run.cmd` | `namebar\AGENT.md` |
 | 多层统一回填剪映、草稿结构校验、更新 `交付清单.json` | 回填与校验默认 `python scripts\pipeline_compose.py`（单层重跑可用各子模块 `AGENT.md` CLI 或 `scripts\draft_compose.py overlay` / `verify-draft`）；登记 `交付清单.json` 用 `python scripts\draft_compose.py ledger` | `scripts\README.md` |
 | 交付看板核验（读取 `交付清单.json` + SHA-256） | `cut-workbench-dashboard`（`/api/cut-workbench/dashboard-v3`） | `cut-workbench-dashboard\README.md` |

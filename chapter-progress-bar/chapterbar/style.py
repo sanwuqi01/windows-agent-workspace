@@ -43,6 +43,8 @@ REQUIRED_KEYS = (
 )
 
 OPTIONAL_KEYS = (
+    "layout",
+    "overlay_accent",
     "line_gap",
     "stroke_width",
     "corner_radius",
@@ -99,6 +101,8 @@ class Style:
     cell_border_width: int = 0
     text_padding: int = 6
     letter_spacing: int = 0
+    layout: str = "classic"
+    overlay_accent: str = "#FFE4A3"
     segment_count: int = 5
     source_path: str | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -111,7 +115,26 @@ class Style:
 
     @property
     def bar_height(self) -> int:
+        if self.layout != "classic":
+            return self.height - (28 if self.layout == "line" else 16)
         return self.height - 2 * self.padding
+
+    @property
+    def rail_width(self) -> int:
+        if self.layout == "focus":
+            return (round((self.width - 2 * self.padding) * .39) - 4 * self.gap) // 5
+        return self.cell_width
+
+    @property
+    def title_size(self) -> int:
+        # Themes supply the base size of the five-label layout.
+        return round(self.font_size * 4 / 3) if self.layout == "focus" else self.font_size
+
+    @property
+    def title_width(self) -> int:
+        if self.layout == "focus":
+            return self.width - 2 * self.padding - 5 * self.rail_width - 4 * self.gap - 4 * self.title_size
+        return self.cell_width - 2 * self.text_padding
 
     def cell_box(self, index: int) -> tuple[int, int, int, int]:
         """返回第 index 格（0 基）的闭区间像素框 (x0, y0, x1, y1)。"""
@@ -144,6 +167,8 @@ class Style:
             "cell_border_width": self.cell_border_width,
             "text_padding": self.text_padding,
             "letter_spacing": self.letter_spacing,
+            "layout": self.layout,
+            "overlay_accent": self.overlay_accent,
         }
         return data
 
@@ -208,6 +233,9 @@ def load_style(path: str | Path) -> Style:
     if font_size <= 0:
         raise ConfigError(f"style.font_size 必须为正，当前 {font_size}")
 
+    layout = raw.get("layout", "classic")
+    if layout not in ("classic", "line", "focus"):
+        raise ConfigError("style.layout 仅支持 classic / line / focus")
     style = Style(
         width=width,
         height=height,
@@ -228,6 +256,8 @@ def load_style(path: str | Path) -> Style:
         cell_border_width=require_int(raw.get("cell_border_width", 0), "style.cell_border_width"),
         text_padding=require_int(raw.get("text_padding", 6), "style.text_padding"),
         letter_spacing=require_int(raw.get("letter_spacing", 0), "style.letter_spacing"),
+        layout=layout,
+        overlay_accent=_color(raw, "overlay_accent", "#FFE4A3"),
         source_path=str(p),
         raw=raw,
     )
@@ -237,9 +267,11 @@ def load_style(path: str | Path) -> Style:
             f"单格宽度只剩 {style.cell_width}px（width={width}, padding={padding}, gap={gap}），"
             "放不下两个字，请减小 padding/gap 或加大 width"
         )
-    if style.bar_height < font_size:
+    if layout != "classic" and (style.rail_width < 10 or style.title_width <= 0):
+        raise ConfigError("章节正文或进度线宽度不足，请减小 padding / gap")
+    if style.bar_height < style.title_size:
         raise ConfigError(
-            f"条高 {style.bar_height}px 小于字号 {font_size}px（height={height}, padding={padding}）"
+            f"条高 {style.bar_height}px 小于字号 {style.title_size}px（height={height}, padding={padding}）"
         )
     if style.stroke_width < 0 or style.corner_radius < 0 or style.line_gap < 0:
         raise ConfigError("stroke_width / corner_radius / line_gap 不能为负")

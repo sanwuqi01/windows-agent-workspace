@@ -48,6 +48,26 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(image.size, (1080, 112))
         self.assertEqual(image.mode, "RGB")
 
+    def test_overlay_title_changes_at_cut_even_when_fill_rounds_up(self) -> None:
+        payload = chapters_payload()
+        payload["chapters"][1]["title"] = "早餐蛋白质怎么吃"
+        for layout in ("focus", "line"):
+            with self.subTest(layout=layout):
+                base = self._renderer(style_overrides=dict(layout=layout, padding=42, gap=14,
+                                                          text_padding=2), payload=payload)
+                renderer = BarRenderer(base.style, base.plan, transparent=True)
+                self.assertEqual(renderer._fill_widths(1.99999), renderer._fill_widths(2))
+                before = renderer.render_rgb_bytes(1.99999)
+                after = renderer.render_rgb_bytes(2)
+                self.assertTrue(before != after)
+                self.assertTrue(after == renderer.render(2).tobytes())
+                last = renderer.render(renderer.duration)
+                self.assertEqual(last.getpixel((0, last.height - 1))[3], 0)
+                for i in range(5):
+                    x, y = renderer._rail(i)
+                    pixel = last.getpixel((x + base.style.rail_width - 1, y))
+                    self.assertEqual(pixel, base.style.rgb("overlay_accent") + (255,))
+
     def test_start_frame_has_no_fill(self) -> None:
         renderer = self._renderer()
         image = renderer.render(0.0)

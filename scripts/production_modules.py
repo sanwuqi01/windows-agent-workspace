@@ -208,7 +208,9 @@ def shots(c):
 def chapter(c):
     p = c.params
     srt = p.get("srt") or c.upstream["roughcut"]["srt"]
-    aligned, video = c.out / "aligned.json", c.out / "bar.mp4"
+    layout = read(p["style"]).get("layout", "classic")
+    aligned = c.out / "aligned.json"
+    video = c.out / ("bar.mov" if layout in ("line", "focus") else "bar.mp4")
     tool = "chapter-progress-bar/chapter_bar.py"
     duration = []
     if "roughcut" in c.upstream:

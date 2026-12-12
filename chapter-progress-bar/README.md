@@ -1,11 +1,10 @@
 # chapter-progress-bar —— 五段章节进度条（独立板块）
 
-把「打标后的完整文案 → 恰好五段梗概 → 按最终成片字幕时码对齐」这条语义链路，落成一个可改代码、可改 JSON 的
-**窄条 MP4 素材生成器**：产物是 1080 宽的不透明窄条（默认 1080×112@30fps、H.264/yuv420p、无音轨），
-放到剪映上层轨道即用，不依赖剪映原生动画轨道。
+工作台默认生成 1080×1920、30 fps、无音轨的透明 MOV（PNG/RGBA），在竖屏顶部显示章节信息。每期单独制作一条，按本期实际起点铺在章节轨上，保持原始位置与缩放。
 
-- 五格等宽，标题常显（最多两行），白底条 + 描边文字 + 蓝色填充
-- 已播段满格、当前段按**实际时长**连续填充、未播段底色；填充画在文字下层；**末帧全满**
+- B 版 `focus` 是默认版。左侧显示序号和当前章名，右侧是五段等宽短线。A 版 `line` 常显五个章名，下方各有一段细线。
+- 进度按每章实际时长推进，切章时同步更新标题和进度，末帧五段全满。
+- `render` 按输出扩展名选择格式。指定 `.mp4` 时渲染 1080×112 的不透明 H.264 窄条。旧配置省略 `layout` 时继续使用 `classic` 整格填充和 MP4。
 - 时码只认最终成片字幕（SRT 或剪映草稿字幕轨），**不按总时长五等分**，**不沿用原素材时间**
 - 语义提炼由 Agent 做，工具只做**工作流程 + 配置校验**（占位标题、超字数、编造原文都会被打回）
 
@@ -32,10 +31,10 @@ chapter-progress-bar\
 ├── examples\demo16s\         2/4/3/5/2=16 秒不等长演示（合成文案，非业务内容）
 │   ├── chapters.json         只有锚点句，没有时码（演示 align）
 │   ├── subs.srt / transcript.md   演示字幕与原文
-│   ├── style.json            默认样式（白底 + 蓝填充）
-│   └── style.alt-red.json    换色示例（深底 + 红填充，验证改色号生效）
+│   ├── style.json            B 版，当前章名与五段短线
+│   └── style.alt-red.json    A 版，常显五个章名与下方进度
 ├── tools\failcases.py        命令行级失败条件自检（8 项）
-├── tests\                    单元/集成测试（66 项，含真实编码 + ffprobe）
+├── tests\                    单元和集成测试，含真实编码、解码和 ffprobe
 └── outputs\                  渲染产物（.gitignore，不入库）
 ```
 
@@ -45,19 +44,19 @@ chapter-progress-bar\
 $py = 'C:\Users\Administrator\.dsh\dsh-runtimes\dsh-next-primary-runtime\dependencies\python\python.exe'
 cd F:\agent\chapter-progress-bar
 
-# 一条命令跑完 16 秒演示：对齐 → 全片渲染 → 短动画 → 4 张预览图
+# 一条命令跑完 16 秒演示：对齐 → 全片渲染 → 短动画 → 5 张预览图
 & $py chapter_bar.py demo
 
 # 或者用 run.cmd（等价）
 .\run.cmd demo
 ```
 
-演示产物：
+默认演示输出透明 MOV。使用 `demo --opaque` 可生成 1080×112 的窄条 MP4。
 
 | 产物 | 说明 |
 |---|---|
-| `outputs\demo16s\demo16s_1080x112_30fps.mp4` | 16.000s 全片，五段 2/4/3/5/2 秒 |
-| `outputs\demo16s\demo16s_short_5.00-8.00s.mp4` | 3 秒短动画，跨越第 2/3 段切换 |
+| `outputs\demo16s\demo16s_1080x1920_30fps.mov` | 16.000s 全片，五段 2/4/3/5/2 秒 |
+| `outputs\demo16s\demo16s_short_5.00-8.00s.mov` | 3 秒短动画，跨越第 2/3 段切换 |
 | `outputs\demo16s\preview\t_*.png` | 开始 0s / 段中 1.2s、4s / 切换 6s / 末尾 16s |
 | `outputs\demo16s\chapters.aligned.json` | 对齐后的时码（写的是一份新文件，示例目录保持原样） |
 
@@ -69,7 +68,7 @@ cd F:\agent\chapter-progress-bar
 #   合并草稿切片：加 --max-duration 38.672
 #   已有 SRT 时跳过这步
 
-# ② 校验五段内容（Agent 写完 chapters.json 之后）
+# ② 校验五段内容。首次制作时从 examples\demo16s\style.json 复制默认样式到 outputs\real\style.json
 & $py chapter_bar.py check --chapters outputs\real\chapters.json --style outputs\real\style.json
 #   会做：五段/字数/占位符/重复 + 原文起止句核对 + 覆盖度 + 排版预检（缺字、超两行）
 
@@ -79,11 +78,11 @@ cd F:\agent\chapter-progress-bar
 
 # ④ 渲染（全片）
 & $py chapter_bar.py render --chapters outputs\real\chapters.aligned.json --style outputs\real\style.json `
-    --out outputs\real\shengzhi01_章节条_1080x112_30fps.mp4 --preview-at 0,8,18.117,38.672
+    --out outputs\real\shengzhi01_章节条_B.mov --preview-at 0,8,18.117,38.672
 
 # ⑤ 只改样式：复用同一份 chapters.aligned.json 重渲染，不需要重新对齐
 & $py chapter_bar.py render --chapters outputs\real\chapters.aligned.json --style examples\demo16s\style.alt-red.json `
-    --out outputs\real\shengzhi01_章节条_红底版_1080x112_30fps.mp4
+    --out outputs\real\shengzhi01_章节条_A.mov
 
 # 短动画（某一段）：--range 5:8
 ```
@@ -132,14 +131,16 @@ cd F:\agent\chapter-progress-bar
 
 | 字段 | 说明 |
 |---|---|
-| `width` / `height` | 画布尺寸，**必须偶数**（H.264/yuv420p），默认 1080 / 112 |
+| `layout` | `focus` 当前章名、`line` 五个标题、`classic` 传统色块 |
+| `overlay_accent` | 透明版进度色，B 版默认暖杏色 `#FFD3AE`，A 版默认浅金色 `#FFE4A3` |
+| `width` / `height` | 偶数宽度与顶部排版高度，默认 1080 / 112。透明版下方渐隐并补齐到 9∶16，PNG 预览只截取顶部 |
 | `fps` | 帧率，默认 30 |
-| `background` | 底条背景色（#RRGGBB），默认白 `#FFFFFF` |
+| `background` | 不透明窄条背景色（#RRGGBB） |
 | `cell` | 未播段底色 |
-| `progress` | 已播填充色（蓝 `#1E6FFF`） |
-| `text` / `stroke` | 文字色 / 描边色 |
+| `progress` | 不透明窄条进度色 |
+| `text` / `stroke` | 不透明窄条文字色 / 传统版描边色 |
 | `font.path` | 字体文件路径（缺省会找系统中文字体；指向不存在的文件直接报错） |
-| `font_size` | 字号 |
+| `font_size` | 基础字号，`focus` 按 4/3 倍显示，默认 30 对应 40 px |
 | `padding` / `gap` | 条内边距 / 格间距 |
 | `line_gap` | 两行标题的行距 |
 | `stroke_width` | 描边宽度 |
@@ -157,8 +158,8 @@ cd F:\agent\chapter-progress-bar
 |---|---|
 | `check` | 校验 chapters / style / 原文锚点 / 排版（可选 `--require-times`） |
 | `align` | 按原句对齐最终字幕时码；`--write` 写回、`--out-plan` 另存、`--report` 出 JSON 报告、`--strict` 部分匹配也算待复核 |
-| `render` | 渲染 MP4；`--range START:END` 短动画、`--preview-at` 同时出 PNG、`--overwrite` 才允许覆盖 |
-| `preview` | 指定时刻导出 PNG |
+| `render` | 渲染透明 MOV 或窄条 MP4，`--range START:END` 短动画、`--preview-at` 同时出 PNG、`--overwrite` 才允许覆盖 |
+| `preview` | 指定时刻导出 PNG，`--opaque` 预览窄条 MP4 配色 |
 | `srt-from-draft` | 从剪映 `draft_content.json` 抽基础字幕轨 → SRT（加密草稿会明确拒绝） |
 | `demo` | 2/4/3/5/2=16 秒演示全流程 |
 
@@ -167,14 +168,14 @@ cd F:\agent\chapter-progress-bar
 ## 6. 运行依赖
 
 - Python 3.10+ 与 **Pillow**；本机用 DSH 内置解释器（Python 3.12.14 / Pillow 12.3.0）。
-  系统 `Python313` **没有 Pillow**，所以默认不用它；`run.cmd` 会优先用 DSH 解释器，也可 `set CHAPTERBAR_PYTHON=<python.exe>` 覆盖。
+  `run.cmd` 会优先用 DSH 解释器，也可 `set CHAPTERBAR_PYTHON=<python.exe>` 覆盖。
 - FFmpeg / ffprobe（`PATH` 里能找到，或用 `CHAPTERBAR_FFMPEG` / `CHAPTERBAR_FFPROBE` 指定）。
-- 中文字体：默认示例用 `C:/Windows/Fonts/msyh.ttc`。
+- 中文字体：默认示例用 `C:/Windows/Fonts/msyhbd.ttc`。
 
 ## 7. 测试
 
 ```powershell
-& $py -m unittest discover -s tests -v     # 66 项：配置/结构/对齐/渲染/真实编码
+& $py -m unittest discover -s tests -v     # 配置、结构、对齐、渲染、透明通道与真实编码
 & $py tools\failcases.py                   # 8 项命令行级失败条件自检
 ```
 
@@ -183,7 +184,7 @@ cd F:\agent\chapter-progress-bar
 
 ## 8. 已知限制（照实说）
 
-1. **剪映实机导入播放未验证**：本板块只验证到「MP4 结构 + 逐帧 PNG」。放进剪映上层轨道后的遮挡、缩放、播放效果属于实机验收，尚未做，见 `RESULT.md` 的待办。
-2. **两行标题按字断行**，不做分词：「生育力保护加码」会排成「生育力保 / 护加码」。标题尽量 ≤6 字可直接单行；确需两行时人工确认断行位置是否可接受。
+1. **剪映实机导入播放未验证**：本板块只验证到编码、解码、透明通道和画面合成。放进剪映上层轨道后的遮挡、缩放、播放效果属于实机验收，尚未做，见 `RESULT.md` 的待办。
+2. 细线版遇到长标题时会尽量按词界换行。需要固定断行时可在章节中提供与标题内容一致的 `lines`。
 3. **只支持恰好五段**（沿用 `video-subtitle-outline` 口径，不做 4/6 段变体）。
 4. 剪映打开过的草稿可能被加密（文件头不是 `{`），`srt-from-draft` 会拒绝读取，请改用未被打开的源 overlay 草稿。

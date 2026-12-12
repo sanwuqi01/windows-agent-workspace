@@ -54,19 +54,19 @@ def cmd_check(args: argparse.Namespace) -> int:
     if style:
         print(f"style：{style.source_path}")
         print(
-            f"  {style.width}x{style.height} @{style.fps}fps；单格 {style.cell_width}x{style.bar_height}px；"
-            f"字体 {style.font_path} {style.font_size}px"
+            f"  {style.width}x{style.height} @{style.fps}fps；{style.layout}，标题区 {style.title_width}x{style.bar_height}px；"
+            f"字体 {style.font_path} {style.title_size}px"
         )
-        print(
-            f"  色号：background {style.background} / cell {style.cell} / progress {style.progress} / "
-            f"text {style.text} / stroke {style.stroke}"
-        )
+        if style.layout != "classic":
+            print(f"  透明版强调色 {style.overlay_accent}，进度线每段 {style.rail_width}px")
+        print(f"  窄条配色：background {style.background} / cell {style.cell} / progress {style.progress} / "
+              f"text {style.text} / stroke {style.stroke}")
         # 排版预检：字体缺字、标题排不进两行都会在这里直接报错
-        font = load_font(style.font_path, style.font_size)
+        font = load_font(style.font_path, style.title_size)
         missing = []
         for chapter in plan.chapters:
             missing.extend(
-                missing_glyphs(font, chapter.title, style.font_size)
+                missing_glyphs(font, chapter.title, style.title_size)
             )
             lines = layout_title(style, font, chapter.title, chapter.index, chapter.lines)
             print(f"  排版：第{chapter.index}段「{chapter.title}」{len(lines)} 行 {lines}"
@@ -153,14 +153,15 @@ def _render_once(
     end: float,
     renderer: BarRenderer | None = None,
 ) -> Path:
-    renderer = renderer or BarRenderer(style, plan)
+    renderer = renderer or BarRenderer(style, plan, transparent=out_path.suffix.lower() == ".mov")
     end = min(end, renderer.duration)
     frames = renderer.frame_bytes_between(start, end)
     expected = max(0, min(renderer.frame_count, int(round(end * style.fps))) - max(0, int(round(start * style.fps))))
     out = mp4.encode(
         (frame for _, _, frame in frames),
         width=style.width,
-        height=style.height,
+        height=renderer.strip_height,
+        alpha_canvas_height=renderer.output_height if renderer.transparent else None,
         fps=style.fps,
         out_path=out_path,
         crf=args.crf,
@@ -169,25 +170,27 @@ def _render_once(
     )
     duration = expected / style.fps
     info, problems = mp4.verify(
-        out, width=style.width, height=style.height, fps=style.fps, duration=duration
+        out, width=style.width, height=renderer.output_height, fps=style.fps, duration=duration,
+        transparent=renderer.transparent,
     )
     print(f"输出：{out}")
     print(f"  ffprobe：{mp4.describe(info)}")
     if problems:
         for problem in problems:
             print(f"  ! {problem}")
-        raise ChapterBarError("MP4 自检不通过：" + "；".join(problems))
-    print(f"  自检：通过（尺寸 {style.width}x{style.height}、{style.fps}fps、"
-          f"时长 {duration:.3f}s 误差 ≤1 帧、无音轨、h264/yuv420p）")
+        raise ChapterBarError("章节条自检不通过：" + "；".join(problems))
+    print(f"  自检：通过（尺寸 {style.width}x{renderer.output_height}、{style.fps}fps、"
+          f"时长 {duration:.3f}s 误差 ≤1 帧、无音轨、{info['codec']}/{info['pix_fmt']}）")
     return out
 
 
 def cmd_render(args: argparse.Namespace) -> int:
     plan = validate_plan(load_plan(args.chapters), require_times=True)
     style = load_style(args.style)
-    renderer = BarRenderer(style, plan)
-
     out_path = Path(args.out)
+    if out_path.suffix.lower() not in (".mp4", ".mov"):
+        raise ConfigError("章节条输出需要 .mov 或 .mp4 扩展名")
+    renderer = BarRenderer(style, plan, transparent=out_path.suffix.lower() == ".mov")
     if args.range:
         try:
             start_s, end_s = (float(x) for x in args.range.split(":"))
@@ -207,11 +210,11 @@ def cmd_render(args: argparse.Namespace) -> int:
         else:
             raise ConfigError(f"目标文件已存在：{out_path}（不覆盖；换文件名或加 --overwrite）")
 
-    mp4_path = _render_once(args, plan, style, out_path, start=start_s, end=end_s, renderer=renderer)
+    video_path = _render_once(args, plan, style, out_path, start=start_s, end=end_s, renderer=renderer)
 
     if args.preview_at:
         times = [float(x) for x in args.preview_at.split(",") if x.strip()]
-        out_dir = Path(args.preview_dir) if args.preview_dir else mp4_path.parent / (mp4_path.stem + "_preview")
+        out_dir = Path(args.preview_dir) if args.preview_dir else video_path.parent / (video_path.stem + "_preview")
         _save_previews(renderer, times, out_dir)
     print("render：通过")
     return EXIT_OK
@@ -233,7 +236,7 @@ def _save_previews(renderer: BarRenderer, times: list[float], out_dir: Path) -> 
 def cmd_preview(args: argparse.Namespace) -> int:
     plan = validate_plan(load_plan(args.chapters), require_times=True)
     style = load_style(args.style)
-    renderer = BarRenderer(style, plan)
+    renderer = BarRenderer(style, plan, transparent=style.layout != "classic" and not args.opaque)
     times = [float(x) for x in args.at.split(",") if x.strip()]
     if not times:
         raise ConfigError("--at 至少给一个时刻，如 0,4,9,16")
@@ -288,19 +291,20 @@ def cmd_demo(args: argparse.Namespace) -> int:
     print(f"  对齐后 chapters：{aligned_path}")
 
     print("== 3/5 全片渲染 ==")
-    full_path = out_dir / f"demo16s_{style.width}x{style.height}_{style.fps}fps.mp4"
+    renderer = BarRenderer(style, plan, transparent=style.layout != "classic" and not args.opaque)
+    ext = ".mov" if renderer.transparent else ".mp4"
+    full_path = out_dir / f"demo16s_{style.width}x{renderer.output_height}_{style.fps}fps{ext}"
     if full_path.exists():
         full_path.unlink()
-    _render_once(args, plan, style, full_path, start=0.0, end=plan.chapters[-1].end)
+    _render_once(args, plan, style, full_path, start=0.0, end=renderer.duration, renderer=renderer)
 
     print("== 4/5 短动画（5→8s，跨越第2/3段切换）==")
-    short_path = out_dir / "demo16s_short_5.00-8.00s.mp4"
+    short_path = out_dir / f"demo16s_short_5.00-8.00s{ext}"
     if short_path.exists():
         short_path.unlink()
-    _render_once(args, plan, style, short_path, start=5.0, end=8.0)
+    _render_once(args, plan, style, short_path, start=5.0, end=8.0, renderer=renderer)
 
     print("== 5/5 预览图（开始 / 段中 / 切换 / 末尾）==")
-    renderer = BarRenderer(style, plan)
     _save_previews(renderer, [0.0, 1.2, 4.0, 6.0, 16.0], out_dir / "preview")
 
     print("\ndemo：通过")
@@ -326,7 +330,7 @@ def cmd_dependencies(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="chapter_bar.py",
-        description="五段章节进度条：align（对齐最终字幕时码）/ render（渲染窄条 MP4）/ preview（PNG 预览）",
+        description="五段章节进度条：align（定稿字幕对时）/ render（透明 MOV 或窄条 MP4）/ preview（PNG 预览）",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -348,7 +352,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--strict", action="store_true", help="部分匹配也算待复核")
     p.set_defaults(func=cmd_align)
 
-    p = sub.add_parser("render", help="渲染 MP4（全片或 --range 短动画）")
+    p = sub.add_parser("render", help="按扩展名渲染透明 MOV 或窄条 MP4（可选 --range）")
     p.add_argument("--chapters", required=True)
     p.add_argument("--style", required=True)
     p.add_argument("--out", required=True)
@@ -369,6 +373,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--style", required=True)
     p.add_argument("--at", required=True, help="逗号分隔的秒数，如 0,1.2,4,6,16")
     p.add_argument("--out-dir", required=True)
+    p.add_argument("--opaque", action="store_true", help="预览不透明 MP4 的底色")
     p.set_defaults(func=cmd_preview)
 
     p = sub.add_parser("srt-from-draft", help="从剪映草稿 draft_content.json 抽出最终字幕轨为 SRT")
@@ -380,6 +385,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("demo", help="跑通 2/4/3/5/2=16s 不等长演示")
     p.add_argument("--out-dir", default="outputs/demo16s")
+    p.add_argument("--opaque", action="store_true", help="演示不透明窄条 MP4")
     p.add_argument("--crf", type=int, default=18)
     p.add_argument("--preset", default=None, help="x264 预设（默认读 CHAPTERBAR_X264_PRESET 或 veryfast）")
     p.set_defaults(func=cmd_demo)

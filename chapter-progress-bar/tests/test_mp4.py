@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -82,6 +83,21 @@ class EncodeTest(unittest.TestCase):
         )
         _, problems = mp4.verify(out, width=renderer.style.width, height=renderer.style.height, fps=renderer.style.fps, duration=16.0)
         self.assertTrue(any("时长不符" in p for p in problems))
+
+    def test_mov_decodes_with_exact_strip_and_transparent_body(self) -> None:
+        style = load_style(write_json(self.tmp / "focus.json", style_payload(layout="focus")))
+        renderer = BarRenderer(style, self._renderer().plan, transparent=True)
+        frames = [renderer.render_rgb_bytes(t) for t in (0, 2, 4)]
+        out = mp4.encode(iter(frames), width=style.width, height=renderer.strip_height,
+                         fps=style.fps, out_path=self.tmp / "bar.mov", total_frames=3,
+                         alpha_canvas_height=renderer.output_height)
+        _, problems = mp4.verify(out, width=1080, height=1920, fps=30, duration=.1, transparent=True)
+        self.assertEqual(problems, [])
+        raw = subprocess.check_output([mp4.ffmpeg_bin(), "-v", "error", "-i", str(out),
+                                       "-frames:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "-"])
+        self.assertEqual(len(raw), 1080 * 1920 * 4)
+        self.assertTrue(raw.startswith(frames[0]))
+        self.assertFalse(any(raw[len(frames[0]) + 3::4]))
 
     def test_encode_rgb_bytes_matches_image_input(self) -> None:
         renderer = self._renderer()

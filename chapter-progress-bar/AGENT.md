@@ -13,8 +13,8 @@
   → chapters.json
   → check（结构 + 原文核对 + 排版预检）
   → align（按原句对到最终成片字幕时码；有歧义就停下来问人）
-  → render（窄条 MP4 + 预览图）
-  → 交付：MP4 + 预览图 + 对齐报告
+  → render（竖屏透明 MOV + 预览图）
+  → 交付：MOV + 预览图 + 对齐报告
 ```
 
 ## 1. 你必须要做的事（不能被模板替代的部分）
@@ -55,7 +55,7 @@ cd F:\agent\chapter-progress-bar
 ```
 
 1. **最终字幕时码（合并草稿铁律：按期独立生成！）**：
-   - **合并剪映草稿（多条独立成片首尾接龙）严禁只生成 1 条横跨多期的总进度条！** 必须按每期各自的字幕与时长**分别独立生成 1 条五段章节进度条 MP4**（例如 3 期合并草稿 → 生成 3 条独立进度条 MP4，按各自起止时间分段铺在同一条 `章节进度条` 轨上），确保每期单独导出时都有自己完整的 5 段进度条。
+   - **合并剪映草稿（多条独立成片首尾接龙）严禁只生成 1 条横跨多期的总进度条！** 必须按每期各自的字幕与时长**分别独立生成 1 条五段章节进度条 MOV**（例如 3 期合并草稿 → 生成 3 条独立进度条 MOV，按各自起止时间分段铺在同一条 `章节进度条` 轨上），确保每期单独导出时都有自己完整的 5 段进度条。
    - 优先直接使用每期粗剪/终稿独立的 `*.srt`；若从合并草稿提取，请按单期时间范围切片。
    ```powershell
    & $py chapter_bar.py srt-from-draft "<单期草稿目录>\draft_content.json" --out outputs\real\final.srt
@@ -65,7 +65,7 @@ cd F:\agent\chapter-progress-bar
    - 已有单期 `*.srt` 就直接用。
 2. **`chapters.json`**：参照 `examples/demo16s/chapters.json` 的结构手写；`source.subtitle` / `source.transcript`
    写相对路径，`source.duration` 写成片真实时长，`source.note` 记清来源（哪个打标任务、哪份草稿）。
-3. **`style.json`**：从 `examples/demo16s/style.json` 复制一份改色号/字号即可；**不要**在这里写时码。
+3. **`style.json`**：默认用 `examples/demo16s/style.json`（B 版 `focus`），左侧只显示序号和当前章名，右侧五段短线。需要常显全部标题时用 `style.alt-red.json`（A 版 `line`）。两版都输出 `.mov`，在 1080×1920 画布顶部原位叠加，保持默认缩放和变换；**不要**在这里写时码。
 
 ## 3. 执行顺序与判定
 
@@ -73,9 +73,9 @@ cd F:\agent\chapter-progress-bar
 |---|---|---|
 | ① 校验 | `check --chapters ... --style ...` | 「check：通过」，且排版预检显示五段都 ≤2 行、字体无缺字 |
 | ② 对齐 | `align --chapters ... --out-plan ... --report ...` | 「align：通过」，五段 `exact/exact`，时长不平分 |
-| ③ 渲染 | `render --chapters <aligned> --style ... --out ... --preview-at ...` | 「自检：通过」（尺寸/帧率/时长 ≤1 帧/无音轨/h264+yuv420p） |
-| ④ 看图 | 看预览 PNG | 五格状态对、中文没豆腐块、两行标题没断在词中间、填充在文字下面 |
-| ⑤ 交付 | 报 MP4 与预览图绝对路径 | 中文标题与成片文本对得上 |
+| ③ 渲染 | `render --chapters <aligned> --style ... --out bar.mov --preview-at ...` | 「自检：通过」（尺寸/帧率/时长 ≤1 帧/无音轨/PNG+RGBA） |
+| ④ 看图 | 看预览 PNG | 核对切点前后章名和五段进度、中文显示、两行词界、下方透明区域 |
+| ⑤ 交付 | 报 MOV 与预览图绝对路径 | 中文标题与成片文本对得上 |
 
 ### 3.1 对齐出现待复核（退出码 3）怎么办
 
@@ -106,6 +106,8 @@ cd F:\agent\chapter-progress-bar
 
 ## 4. 样式迭代
 
+- 透明版用 `overlay_accent` 设置序号和进度色。旧样式没有 `layout` 时沿用 `classic` 窄条 MP4。需要不透明窄条时将输出扩展名设为 `.mp4`，用 `preview --opaque` 看底色。
+
 - **只改样式**（色号、字号、尺寸、间距）→ 只重跑 `render`，`chapters.aligned.json` 不动。
 - **改了成片时长**（重剪、换版本）→ 必须重跑 `align`；`check --require-times` 会用
   `source.duration` 拦住「时码还是旧的」这种情况。
@@ -127,7 +129,7 @@ cd F:\agent\chapter-progress-bar
 
 ## 6. 交付时写什么
 
-1. MP4 绝对路径 + ffprobe 结论（尺寸/帧率/时长/音轨）；
+1. 章节条视频绝对路径 + ffprobe 结论（尺寸/帧率/时长/音轨）；
 2. 预览图（开始 / 段中 / 切换 / 末尾）；
 3. 对齐报告：每段 `起 → 止`、时长、起止字幕卡、是否 exact；
 4. 来源记录：打标文案路径、最终字幕来源（草稿路径 + 字幕条数 + 总时长）；
