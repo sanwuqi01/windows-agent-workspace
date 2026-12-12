@@ -55,7 +55,7 @@ class StagingTests(unittest.TestCase):
                 self.jobs.run("proj", "import", revision)
         self.assertEqual(self.jobs.state("proj")["status"], "ready")
         self.media.write_bytes(b"changed")
-        with self.assertRaisesRegex(ValueError, "文件已变更"):
+        with mock.patch.object(jobs.drafts, "assert_jianying_closed"), self.assertRaisesRegex(ValueError, "文件已变更"):
             self.jobs.run("proj", "import", revision)
         self.assertEqual(list(self.box.iterdir()), [])
         self.assertEqual(read(self.index)["draft_ids"], 0)
