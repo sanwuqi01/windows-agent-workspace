@@ -106,7 +106,7 @@ def parse_final(output, session=None):
     return sid, msg["reply"].strip(), action if isinstance(action, str) and action in (*ACTIONS, "waiting", "done") else "chat"
 
 
-def resolve_input(config, value):
+def allowed_folder(config, value):
     if not isinstance(value, str) or not value.strip() or len(value) > 1024:
         raise ValueError("请填写本机原素材目录的完整路径")
     candidate = Path(value.strip().strip('"'))
@@ -117,7 +117,36 @@ def resolve_input(config, value):
     path = candidate.resolve(strict=True)
     if not any(path.is_relative_to(r) for r in roots):
         raise ValueError("文件链接指向工作范围以外")
-    if not path.is_dir() or not batch_intake.videos(path):
+    if not path.is_dir():
+        raise ValueError("请选择文件夹")
+    return path
+
+
+def browse(config, value):
+    """List one directory at a time. Browsing never attaches or runs a project."""
+    roots = [Path(p).resolve() for p in config.get("agent_roots", [])]
+    if value == "":
+        return dict(path="", parent="", videos=[], docs=0, folders=[
+            dict(name=p.name or str(p), path=str(p), available=p.is_dir()) for p in roots])
+    path = allowed_folder(config, value)
+    parent = "" if path in roots else str(path.parent)
+    folders, videos, docs = [], [], 0
+    for entry in path.iterdir():
+        if entry.name.startswith((".", "~$")) or entry.is_symlink() or getattr(entry, "is_junction", lambda: False)():
+            continue
+        if entry.is_dir():
+            folders.append(dict(name=entry.name, path=str(entry), available=True))
+        elif entry.is_file() and entry.suffix.lower() in batch_intake.VIDEO_EXTENSIONS:
+            videos.append(entry.name)
+        elif entry.is_file() and entry.suffix.lower() == ".docx":
+            docs += 1
+    folders.sort(key=lambda f: f["name"].casefold(), reverse=True)
+    return dict(path=str(path), parent=parent, folders=folders, videos=sorted(videos, key=str.casefold), docs=docs)
+
+
+def resolve_input(config, value):
+    path = allowed_folder(config, value)
+    if not batch_intake.videos(path):
         raise ValueError("请指定第一层包含 MP4 或 MOV 的原素材目录")
     if batch_intake.same_or_nested(path, Path(config["root"])):
         raise ValueError("素材目录不能和进度目录重叠")
@@ -167,7 +196,7 @@ def describe(summary):
 
 
 def raw_view(item, job, state):
-    item.update(source="原素材批次", batch=str(job["folder"]))
+    item.update(source="原素材批次", batch=str(job["folder"]), clips=[])
     try:
         if state.get("result_dir"):
             directory = Path(state["result_dir"])
@@ -181,6 +210,7 @@ def raw_view(item, job, state):
         folder = Path(job["folder"])
         item["notes"].append(describe(inventory(job)))
         for file in batch_intake.videos(folder):
+            item["clips"].append(file.name)
             studio_reader.artifact(item, "原视频", file)
         for file in folder.glob("*.docx"):
             if not file.name.startswith("~$"):
@@ -194,10 +224,12 @@ def raw_view(item, job, state):
         item["notes"].append("部分文件无法访问，请检查批次目录。")
 
 
-def probe(folder, executable):
+def probe(folder, executable, selected=None):
     """Read stream metadata only. Don't send the media itself to the model."""
     output = []
     for file in batch_intake.videos(folder):
+        if selected and file.name != selected:
+            continue
         cmd = [executable, "-v", "error", "-show_entries",
                "stream=codec_type,width,height:format=duration", "-of", "json", str(file)]
         try:
@@ -211,6 +243,8 @@ def probe(folder, executable):
                                audio=any(r["codec_type"] == "audio" for r in meta["streams"])))
         except (OSError, ValueError, KeyError, StopIteration, subprocess.TimeoutExpired) as exc:
             raise ValueError(f"无法读取视频 {file.name}，请检查媒体与 ffprobe") from exc
+    if selected and not output:
+        raise ValueError("所选视频已移走，请刷新后重新选择")
     return output
 
 
@@ -237,6 +271,72 @@ def collect(directory, workspace):
             if not (package.parent / ref).resolve().is_relative_to(workspace):
                 raise ValueError("生成的草稿引用了当前工作区以外的素材")
     return sorted(outputs), package if package.is_file() else None
+
+
+# Button choices are bounded by the kind of project. The server builds the same
+# request for planning, the transcript and execution from a validated selection.
+QUICK_TASKS = {
+    "check": ("检查素材", "时长、分辨率、音轨", "chat", "检查当前所有原片的时长、分辨率和音轨，指出异常。只在这里回复。"),
+    "plan": ("剪辑方案", "先看步骤和缺项", "chat", "根据当前素材规格列出剪辑步骤和缺少的条件，不猜测视频内容，不制作。"),
+    "list": ("生成选片清单", "整批 · 清单文件", "produce",
+             "请实际生成选片清单.md 文件，逐条列出原始文件名、时长、分辨率和音轨情况，保存到本轮成果目录。不要选片或剪辑。"),
+    "match": ("文稿配对", "整批 · 候选表", "produce",
+              "核对本批 DOCX 文稿和视频，生成配对候选表.md 文件，写明依据和不确定项，不自动定稿。"),
+    "preview": ("截取预览", "单条 · MP4", "produce",
+                "截取开头 {seconds} 秒，时长不足时使用全片，保留原音轨（如有），实际输出 H.264 preview.mp4 到成果目录第一层。"),
+    "captions": ("转写字幕", "单条 · SRT", "produce",
+                 "使用已安装的本地模型转写口播并生成带时间码的 SRT 字幕文件。缺少音轨或模型时说明原因。"),
+    "rough": ("口播粗剪", "单条 · 粗剪预览", "produce",
+              "按口播流程转写和审计，去除明确的空白和重复口误，保留原意。核对切点，输出粗剪 MP4 预览和剪辑记录。"),
+    "draft": ("制作剪映草稿", "单条 · 离线工程包", "produce",
+              "按本机口播流程检查、规划并制作离线剪映工程包，保留原音轨，按需要转写并核验字幕和切点。缺少必要判断时列出待确认项，禁止自动导入。"),
+    "status": ("查看进度", "当前步骤与缺项", "chat", "说明当前进度、缺少的文件和下一步操作。"),
+    "verify": ("核验工程包", "时间轴与素材", "prepare", "请实际核验当前工程包的轨道和素材，检查是否可以导入。"),
+    "make": ("按任务制作", "执行现有配置", "prepare", "按当前任务配置实际制作离线工程包，完成后等待我手动导入。"),
+}
+SINGLE_VIDEO = {"preview", "captions", "rough", "draft"}
+
+
+def task_names(job, has_docs):
+    if "folder" not in job:
+        return ["status", "make" if "recipe" in job else "verify"]
+    return ["check", "plan", "list", *(["match"] if has_docs else []), "preview", "captions", "rough", "draft"]
+
+
+def shortcuts(job, files):
+    docs = any(f["label"] == "文稿" for f in files)
+    return [dict(id=k, title=QUICK_TASKS[k][0], detail=QUICK_TASKS[k][1],
+                 mode="chat" if QUICK_TASKS[k][2] == "chat" else "work", single=k in SINGLE_VIDEO)
+            for k in task_names(job, docs)]
+
+
+def chosen_request(job, choice, mode, note):
+    if not isinstance(choice, dict) or set(choice) != {"id", "video", "seconds"} or not isinstance(note, str):
+        raise ValueError("请重新选择任务")
+    key, video, seconds = choice["id"], choice["video"], choice["seconds"]
+    folder = Path(job["folder"]) if job.get("folder") else None
+    docs = folder and any(p.is_file() and not p.name.startswith("~$") for p in folder.glob("*.docx"))
+    if key not in task_names(job, docs):
+        raise ValueError("任务与当前素材不匹配，请刷新")
+    _, _, action, text = QUICK_TASKS[key]
+    if mode != ("chat" if action == "chat" else "work"):
+        raise ValueError("任务与提交方式不匹配")
+    if key in SINGLE_VIDEO:
+        if not isinstance(video, str) or not any(p.name == video for p in batch_intake.videos(folder)):
+            raise ValueError("请选择当前目录中的一条视频")
+    elif video is not None:
+        raise ValueError("该任务不需要选择视频")
+    if key == "preview":
+        if seconds not in (5, 10, 30):
+            raise ValueError("请选择预览时长")
+        text = text.replace("{seconds}", str(int(seconds)))
+    elif seconds is not None:
+        raise ValueError("该任务不需要设置时长")
+    if video:
+        text = "本次只处理原片 " + json.dumps(video, ensure_ascii=False) + "。" + text
+    if note.strip():
+        text += "\n补充要求：" + note.strip()
+    return text, action, video
 
 
 class Agent:
@@ -295,9 +395,15 @@ class Agent:
                                title=job["title"], kind=next(k for k in FIELDS if k in job))
         return result
 
-    def send(self, key, text, mode):
+    def send(self, key, text, mode, choice=None):
         if key not in self.runner.jobs or mode not in ("chat", "work", "reset"):
             raise ValueError("请选择本机任务和有效操作")
+        intended = selected = None
+        if choice is not None:
+            job = self.runner.jobs[key]
+            if "folder" in job:
+                resolve_input(self.config, job["folder"])
+            text, intended, selected = chosen_request(job, choice, mode, text)
         if mode != "reset" and (not isinstance(text, str) or not text.strip() or len(text) > 2000):
             raise ValueError("请输入 1 至 2000 字的工作要求")
         folder = self.folder(key)
@@ -328,13 +434,17 @@ class Agent:
                 work = folder
                 if "folder" in job:
                     work = workspace(self.runner, job)
-                    videos = probe(Path(job["folder"]), self.config.get("ffprobe") or shutil.which("ffprobe") or "ffprobe")
+                    videos = probe(Path(job["folder"]), self.config.get("ffprobe") or shutil.which("ffprobe") or "ffprobe", selected)
+                    if selected:
+                        summary.update(本次选片=selected, 本次处理视频数=1)
                     jobs.atomic(work / "素材规格.json", videos)
-                    summary.update(视频规格=videos[:50], 总时长秒=round(sum(r["seconds"] for r in videos), 2))
+                    summary.update(视频规格=videos[:50], 本次总时长秒=round(sum(r["seconds"] for r in videos), 2))
                     if mode == "work":
                         allowed.extend(["inventory", "intake", "produce"])
                 elif mode == "work":
                     allowed.extend(["inventory", "prepare"])
+                if intended:
+                    allowed = ["chat"] if intended == "chat" else ["chat", intended]
                 context = dict(项目=job["title"], 文件摘要=summary, 制作状态=status["status"],
                                步骤=[(s["name"], s["status"]) for s in status["steps"]],
                                草稿箱=status.get("conflict"), 上次执行=state.get("result", "暂无"))
@@ -350,6 +460,8 @@ class Agent:
                     '禁止导入剪映、付费生成、凭空宣称完成或代替人工验收。执行结果由本机脚本另行返回。'
                     '本轮可用动作 ' + json.dumps(allowed) + '\n项目摘要 ' + json.dumps(context, ensure_ascii=False)
                     + '\n用户要求 ' + json.dumps(text.strip(), ensure_ascii=False))
+                if intended and intended != "chat":
+                    prompt += f"\n用户已点选执行任务。具备条件时返回 action={intended} 和简要计划，本机负责实际执行。缺必要条件才返回 chat。"
                 save("DSH 正在处理")
                 sid, reply, action = invoke(prompt, state.get("session"), work)
                 state["session"] = sid
@@ -401,7 +513,7 @@ class Agent:
                         # but never promote an ambiguous completion to an importable draft.
                         return outputs, package if outcome == "done" else None, False
 
-                    self.runner.run(key, "prepare", dispatch=produce, plan=reply)
+                    self.runner.run(key, "prepare", dispatch=produce, plan=reply, selected=selected)
                     actual = self.runner.state(key)
                     if actual["status"] == "ready":
                         result = "离线工程包已核验，等待手动导入。"

@@ -45,40 +45,76 @@
         <h2><span>DSH</span> 对话与派工</h2>
         <button id="closeAgent" class="icon" aria-label="关闭对话">✕</button>
       </header>
-      <div class="binding">
-        <div><strong id="linkedTitle"></strong><button class="link" id="changePath">换路径</button></div>
-        <small id="linkedPath"></small>
-        <div id="pathForm" hidden>
-          <label for="agentPath">Windows 本机原素材目录</label>
-          <input
-            id="agentPath"
-            placeholder="粘贴含 MP4 或 MOV 的原素材文件夹路径"
-            maxlength="1024"
-            autocomplete="off"
-          />
-          <div>
-            <button id="bindPath">仅接入</button><button class="link" id="cancelBind">用当前项目</button>
-          </div>
+      <div id="pathForm" hidden>
+        <div class="browseHead">
+          <h3>选择素材文件夹</h3>
+          <button class="link" id="cancelBind">返回当前项目</button>
         </div>
+        <p>选到直接放着 MP4 或 MOV 的那一层。</p>
+        <div id="folderBar" hidden>
+          <button id="upFolder" aria-label="返回上一级">← 上一级</button>
+          <button class="link" id="allRoots">全部位置</button>
+          <button class="link" id="reloadFolder">刷新</button>
+        </div>
+        <div id="folderHere"></div>
+        <div id="folderSummary" hidden>
+          <b id="mediaCount"></b>
+          <div id="mediaSample"></div>
+          <button class="primary" id="chooseFolder">选用这个文件夹</button>
+        </div>
+        <input id="folderSearch" type="search" aria-label="筛选文件夹" placeholder="筛选当前目录" hidden />
+        <div id="folderList"></div>
+        <div id="folderError" role="status"></div>
+        <details id="manualPath">
+          <summary>粘贴完整路径</summary>
+          <div>
+            <input
+              id="agentPath"
+              aria-label="Windows 本机原素材目录"
+              placeholder="Windows 本机原素材目录"
+              maxlength="1024"
+              autocomplete="off"
+            />
+            <button id="bindPath">接入</button>
+          </div>
+        </details>
+      </div>
+      <div class="binding" id="linkedProject" hidden>
+        <div><strong id="linkedTitle"></strong><button class="link" id="changePath">换素材</button></div>
+        <small id="linkedPath"></small>
       </div>
       <div id="transcript" role="log" aria-live="polite"></div>
       <div id="agentPhase" role="status"></div>
-      <div class="composeBox">
-        <div class="suggestions">
-          <button id="checkPrompt">检查文件</button><button id="runPrompt">填写执行要求</button
-          ><button id="newChat">新对话</button>
+      <div class="composeBox" id="composer">
+        <div class="quickHead">
+          <button id="showTasks" aria-expanded="true" aria-controls="taskChoices">选择任务</button>
+          <button class="link" id="newChat">新对话</button>
+        </div>
+        <div id="taskChoices"></div>
+        <div id="taskParams" hidden>
+          <label id="clipRow" hidden>选择视频<select id="clipName" aria-label="选择视频"></select></label>
+          <div id="durationRow" hidden>
+            预览时长
+            <div id="durations" role="group" aria-label="预览时长">
+              <button data-seconds="5">5 秒</button
+              ><button data-seconds="10" aria-pressed="true">10 秒</button
+              ><button data-seconds="30">30 秒</button>
+            </div>
+          </div>
+          <div id="selectedSummary"></div>
         </div>
         <textarea
-          rows="4"
+          rows="2"
           id="agentInput"
           maxlength="2000"
-          placeholder="告诉 DSH 你要做什么，或追问上一轮的结果…"
+          placeholder="点选上方任务，或直接输入要求…"
           aria-label="工作要求"
         ></textarea>
         <div class="sendActions">
+          <button class="link" id="clearTask" hidden>取消点选</button>
           <button id="chatOnly">只对话</button><button class="primary" id="dispatch">派工执行 ↗</button>
         </div>
-        <p>对话会发送要求和项目摘要。执行范围限当前项目，导入剪映仍需手动确认。</p>
+        <p>对话会发送要求和项目摘要。导入剪映需另行确认。</p>
       </div>
     </section>
     <div id="toast" role="status" aria-live="polite"></div>

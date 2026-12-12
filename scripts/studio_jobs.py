@@ -252,7 +252,7 @@ class Jobs:
             result[key] = state
         return result
 
-    def run(self, key, action, revision=None, *, dispatch=None, plan=""):
+    def run(self, key, action, revision=None, *, dispatch=None, plan="", selected=None):
         if key not in self.jobs or action not in ("prepare", "import"):
             raise ValueError("未配置的任务或操作")
         with ExitStack() as locks:
@@ -306,6 +306,8 @@ class Jobs:
                     source = Path(job["folder"])
                     step("检查素材", "核对文件范围", False)
                     media = batch_intake.videos(source)
+                    if selected is not None:
+                        media = [p for p in media if p.name == selected]
                     if not media or any(p.resolve().parent != source for p in [*media, *source.glob("*.docx")]):
                         raise ValueError("素材缺失或含有指向批次外的文件链接")
                     step("检查素材", f"{len(media)} 个视频")
@@ -322,7 +324,7 @@ class Jobs:
                     step("复制并校验", f"0 / {len(media)}", False)
                     result = batch_intake.intake(
                         source, batch, None, False, source.name, self.config.get("ffprobe") or "ffprobe", "ffmpeg",
-                        on_copy=lambda n, total: step("复制并校验", f"{n} / {total}", False))
+                        selected=selected, on_copy=lambda n, total: step("复制并校验", f"{n} / {total}", False))
                     step("复制并校验", f"{len(media)} / {len(media)}")
                     manifest = output / "inventory.json"
                     atomic(manifest, result)

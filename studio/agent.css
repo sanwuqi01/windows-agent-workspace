@@ -34,7 +34,7 @@
   right: 0;
   top: 0;
   bottom: 0;
-  width: min(410px, 100vw);
+  width: min(440px, 100vw);
   background: #fff;
   z-index: 6;
   box-shadow: -7px 0 28px #17281a12;
@@ -45,7 +45,7 @@
 #agentPanel header,
 .binding > div,
 .sendActions,
-.suggestions {
+.quickHead {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -82,14 +82,6 @@
   color: var(--muted);
   font-size: 11px;
 }
-#pathForm {
-  display: block;
-  margin-top: 10px;
-}
-#pathForm label {
-  font-size: 12px;
-  color: var(--muted);
-}
 #agentPath,
 #agentInput {
   box-sizing: border-box;
@@ -108,7 +100,7 @@
 }
 #agentInput {
   resize: vertical;
-  min-height: 76px;
+  min-height: 62px;
   max-height: 200px;
 }
 #agentInput:focus,
@@ -119,8 +111,8 @@
 #transcript {
   flex: 1;
   overflow-y: auto;
-  min-height: 65px;
-  padding: 18px 20px;
+  min-height: 104px;
+  padding: 12px 20px;
   scrollbar-width: thin;
 }
 .startNote {
@@ -174,18 +166,6 @@
   border-top: 1px solid var(--line);
   padding: 14px 18px 16px;
 }
-.suggestions {
-  justify-content: flex-start;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 10px;
-}
-.suggestions button,
-#bindPath {
-  font-size: 12px;
-  height: 30px;
-  padding: 0 10px;
-}
 .sendActions {
   justify-content: flex-end;
   margin-top: 9px;
@@ -197,7 +177,7 @@
 }
 @media (min-width: 1550px) {
   .agentOpen main {
-    margin-right: 410px;
+    margin-right: 440px;
   }
   .agentOpen .work {
     grid-template-columns: minmax(0, 1fr) 260px;
@@ -214,12 +194,11 @@
   }
 }
 @media (max-height: 720px) {
-  .composeBox p,
-  .startNote {
+  .composeBox p {
     display: none;
   }
   #agentInput {
-    height: 72px;
+    height: 60px;
   }
   .binding {
     margin-top: 6px;
@@ -243,4 +222,331 @@
   width: 100%;
   height: clamp(260px, 52vh, 740px);
   background: #191d1e;
+}
+
+#agentPanel {
+  overscroll-behavior: contain;
+}
+#agentPanel header {
+  flex: none;
+}
+#agentPanel .link {
+  height: auto;
+  min-height: 28px;
+  padding: 0 4px;
+  color: #466b39;
+  font-size: 12px;
+}
+#linkedPath {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+#pathForm {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: 20px;
+}
+#pathForm p {
+  font-size: 13px;
+  margin: 4px 0 12px;
+}
+.browseHead,
+#folderBar,
+#manualPath > div,
+#clipRow,
+#durationRow,
+#durations {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.browseHead {
+  justify-content: space-between;
+}
+#folderBar {
+  margin: 3px 0 9px;
+}
+#upFolder,
+#bindPath {
+  height: 34px;
+  padding: 0 12px;
+}
+#reloadFolder {
+  margin-left: auto;
+}
+#folderHere,
+#mediaSample {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+#folderHere:not(:empty) {
+  margin: 0 0 10px;
+}
+#folderSummary {
+  padding: 14px;
+  border-radius: 12px;
+  background: #f0f7e9;
+  margin-bottom: 14px;
+}
+#folderSummary b {
+  font-size: 14px;
+  color: #345327;
+}
+#mediaSample {
+  margin: 5px 0 12px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+#chooseFolder {
+  width: 100%;
+}
+#folderList {
+  overflow-y: auto;
+  min-height: 100px;
+  flex: 1;
+  scrollbar-width: thin;
+  color: var(--muted);
+  font-size: 13px;
+}
+#folderList h4 {
+  margin: 12px 0 8px;
+  font-size: 12px;
+  font-weight: 550;
+}
+#folderList h4:not(:first-child) {
+  margin-top: 22px;
+}
+#folderList .folderLine {
+  width: 100%;
+  border: 1px solid var(--line);
+  text-align: left;
+  height: auto;
+  min-height: 47px;
+  padding: 12px;
+  justify-content: flex-start;
+  gap: 12px;
+  margin: 0 0 6px;
+  background: #fff;
+  color: var(--ink);
+}
+#folderList .folderLine:hover,
+#taskChoices button:hover {
+  background: #f6faf1;
+  border-color: #a2c686;
+}
+.folderLine span {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.folderLine b {
+  font-size: 13px;
+  font-weight: 550;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.folderLine small {
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.folderLine em {
+  color: #567544;
+  font-weight: 550;
+  font-size: 13px;
+  font-style: normal;
+}
+#folderSearch,
+#clipName {
+  border: 1px solid #dce1de;
+  border-radius: 8px;
+  padding: 8px 10px;
+  width: 100%;
+  min-width: 0;
+  font-size: 13px;
+  background: white;
+  color: var(--ink);
+}
+#folderError:not(:empty) {
+  padding: 10px 0;
+  font-size: 12px;
+  color: #9d4028;
+  overflow-wrap: anywhere;
+}
+#manualPath {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding-top: 14px;
+}
+#manualPath summary {
+  cursor: pointer;
+  color: #4d6342;
+  font-size: 13px;
+  font-weight: 550;
+}
+#manualPath input {
+  min-width: 0;
+  margin: 10px 0 0;
+}
+#manualPath > div {
+  align-items: baseline;
+}
+#agentPanel .composeBox {
+  padding: 10px 16px 14px;
+}
+.quickHead {
+  margin-bottom: 8px;
+}
+#showTasks {
+  font-size: 14px;
+  font-weight: 620;
+  background: transparent;
+  border: 0;
+  height: 30px;
+  padding: 0 4px;
+}
+#showTasks::after {
+  content: "";
+  height: 6px;
+  width: 6px;
+  border: solid #788478;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  margin: -3px 3px 0;
+}
+#showTasks[aria-expanded="true"]::after {
+  transform: rotate(225deg);
+  margin-top: 4px;
+}
+#taskChoices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  margin-bottom: 10px;
+}
+#taskChoices button {
+  position: relative;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  padding: 8px 10px;
+  height: 55px;
+  overflow: hidden;
+  border-radius: 9px;
+}
+#taskChoices button:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+#taskChoices strong {
+  font-size: 13px;
+  font-weight: 590;
+}
+#taskChoices small {
+  font-size: 11px;
+  line-height: 1.45;
+  font-weight: 400;
+  color: var(--muted);
+}
+#taskChoices button[aria-pressed="true"],
+#durations button[aria-pressed="true"] {
+  border-color: #68924f;
+  color: #2c5223;
+  background: #edf7e5;
+  box-shadow: inset 0 0 0 0.5px #68924f;
+}
+#taskChoices button[aria-pressed="true"]::after {
+  content: "✓";
+  position: absolute;
+  right: 10px;
+  top: 9px;
+  font-size: 13px;
+}
+#taskParams {
+  font-size: 12px;
+  margin-bottom: 9px;
+}
+#clipRow,
+#durationRow {
+  white-space: nowrap;
+  color: #4a564d;
+  margin: 7px 0;
+  gap: 12px;
+}
+#clipName {
+  flex: 1;
+  height: 35px;
+  padding: 4px 8px;
+  text-overflow: ellipsis;
+}
+#durations {
+  flex: 1;
+  gap: 5px;
+}
+#durations button {
+  height: 30px;
+  font-size: 12px;
+  flex: 1;
+  padding: 0 6px;
+}
+#selectedSummary {
+  color: #547146;
+  font-size: 12px;
+  padding: 2px 0;
+}
+#clearTask {
+  margin-right: auto;
+}
+@media (max-height: 820px) {
+  #agentPanel header {
+    min-height: 48px;
+  }
+  #taskChoices button {
+    height: 46px;
+    padding: 5px 9px;
+  }
+  #taskChoices {
+    gap: 5px;
+    max-height: 27vh;
+    overflow: auto;
+  }
+  #agentPanel .composeBox {
+    padding: 7px 14px 9px;
+  }
+  #agentPanel .composeBox p {
+    display: none;
+  }
+  .binding {
+    margin: 8px 14px 0;
+    padding: 6px 12px;
+  }
+  #agentInput {
+    min-height: 50px;
+    height: 52px;
+  }
+  #transcript {
+    padding: 8px 16px;
+    min-height: 80px;
+  }
+  .startNote {
+    padding: 4px 0;
+  }
+}
+@media (max-height: 610px) {
+  #pathForm {
+    min-height: 505px;
+  }
+  #agentPanel:not(:has(#pathForm[hidden])) {
+    overflow-y: auto;
+  }
 }

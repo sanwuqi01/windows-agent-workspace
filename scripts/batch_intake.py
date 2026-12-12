@@ -236,6 +236,7 @@ def intake(
     video_encoder: str = "libx264",
     preset: str | None = None,
     on_copy=None,
+    selected: str | None = None,
 ) -> dict:
     if workers < 1:
         raise ValueError(f"workers must be >= 1: {workers}")
@@ -247,6 +248,8 @@ def intake(
         raise ValueError("transcode directory must be separate from work directory")
     batch = batch_name or work_dir.name
     originals = videos(source)
+    if selected is not None:
+        originals = [v for v in originals if v.name == selected]
     if not originals:
         raise ValueError(f"no first-level MP4/MOV files: {source}")
     names = [(p, p.name if p.stem.endswith("_打标") else p.stem + "_打标" + p.suffix) for p in originals]

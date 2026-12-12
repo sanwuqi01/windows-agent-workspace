@@ -81,7 +81,7 @@ class Operator(viewer.Reader):
 
     def do_POST(self):
         route = self.route()
-        if route not in ("prepare", "import", "attach", "message"):
+        if route not in ("prepare", "import", "attach", "message", "folders"):
             return self.respond(404)
         if (self.headers.get("Origin") != "http://" + self.server.host
                 or self.headers.get("X-Studio-Action") != route
@@ -89,16 +89,19 @@ class Operator(viewer.Reader):
             return self.respond(403)
         try:
             length = int(self.headers.get("Content-Length", 0))
-            if not 1 <= length <= (16384 if route in ("attach", "message") else 2048):
+            if not 1 <= length <= (16384 if route in ("attach", "message", "folders") else 2048):
                 raise ValueError("请求大小无效")
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
                 raise ValueError("需要 JSON 对象")
+            if route == "folders" and set(data) == {"path"}:
+                listing = studio_agent.browse(self.server.config, data["path"])
+                return self.respond(200, json.dumps(listing, ensure_ascii=False).encode(), "application/json")
             if route == "attach" and set(data) == {"path"}:
                 key = self.server.agent.attach(data["path"])
                 return self.respond(200, key.encode())
-            if route == "message" and set(data) == {"id", "text", "mode"}:
-                self.server.agent.send(data["id"], data["text"], data["mode"])
+            if route == "message" and set(data) in ({"id", "text", "mode"}, {"id", "text", "mode", "choice"}):
+                self.server.agent.send(data["id"], data["text"], data["mode"], data.get("choice"))
                 return self.respond(200, b"ok")
             if route not in ("prepare", "import") or set(data) != {"id", "revision"} or not isinstance(data["id"], str):
                 raise ValueError("只接受已配置的任务和版本")
@@ -148,6 +151,7 @@ class Studio(viewer.ReadOnlyServer):
             else:
                 item["source"] = "待生成工程"
                 item["notes"].append("完成制作后可查看合成轨道和产物。")
+            item["shortcuts"] = studio_agent.shortcuts(job, item["files"])
             projects.append(item)
         result["tasks"] = projects + result["tasks"]
         return result

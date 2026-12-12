@@ -48,6 +48,96 @@ class AgentTests(unittest.TestCase):
             self.agent.send(self.key, "按计划制作", "work")
         return self.server.jobs.state(self.key)
 
+    def test_browse_one_level_only_inside_configured_roots(self):
+        original = agent.catalog_path(self.config).read_bytes()
+        (self.source / "子批次").mkdir()
+        (self.source / "子批次" / "另一个.mov").write_bytes(b"other")
+        (self.source / "讲稿.docx").touch()
+        (self.source / "~$讲稿.docx").touch()
+        (self.source / "其它.txt").touch()
+        roots = agent.browse(self.config, "")
+        parent = agent.browse(self.config, roots["folders"][0]["path"])
+        self.assertEqual(parent["parent"], "")
+        self.assertFalse(parent["videos"])
+        info = agent.browse(self.config, parent["folders"][0]["path"])
+        self.assertEqual(info["parent"], str(self.source.parent))
+        self.assertEqual(info["videos"], ["一号.mp4"])
+        self.assertEqual(info["docs"], 1)
+        self.assertEqual([row["name"] for row in info["folders"]], ["子批次"])
+        for path in (self.fixture.base, self.source / "..", self.video):
+            with self.assertRaises(ValueError):
+                agent.browse(self.config, str(path))
+        self.assertEqual(original, agent.catalog_path(self.config).read_bytes())
+        self.assertEqual(self.agent.public()[self.key]["messages"], [])
+        self.assertIn("match", [c["id"] for c in self.server.snapshot()["tasks"][0]["shortcuts"]])
+
+    def test_click_preview_only_copies_selected_video_and_checks_mode(self):
+        second = self.source / "二号.MOV"
+        second.write_bytes(b"chosen")
+        task, = self.server.snapshot()["tasks"]
+        self.assertEqual(set(task["clips"]), {self.video.name, second.name})
+        options = {c["id"]: c for c in task["shortcuts"]}
+        self.assertNotIn("match", options)
+        self.assertEqual(options["check"]["mode"], "chat")
+        self.assertTrue(options["preview"]["single"])
+        pick = dict(id="preview", video=second.name, seconds=5)
+        prompts = []
+
+        def worker(prompt, session, cwd, *, update=None, tools_dir=None):
+            prompts.append(prompt)
+            if not update:
+                return "session-click", "计划", "produce"
+            self.assertEqual([f.name for f in (cwd / "batch").glob("*.MOV")], ["二号_打标.MOV"])
+            self.assertFalse((cwd / "batch" / "一号_打标.mp4").exists())
+            (next(cwd.glob("result-*")) / "preview.mp4").write_bytes(b"clip")
+            return session, "预览", "done"
+
+        with mock.patch.object(agent, "invoke", side_effect=worker):
+            for bad in (dict(pick, video=None), dict(pick, seconds=600), dict(pick, video="../二号.MOV"),
+                        dict(pick, id="verify"), dict(pick, id="import")):
+                with self.assertRaises(ValueError):
+                    self.agent.send(self.key, "", "work", bad)
+            with self.assertRaises(ValueError):
+                self.agent.send(self.key, "", "chat", pick)
+            self.assertFalse(prompts)
+            self.agent.send(self.key, "", "work", pick)
+            self.assertEqual(len(prompts), 2)
+            for prompt in prompts:
+                self.assertIn("二号.MOV", prompt)
+                self.assertIn("开头 5 秒", prompt)
+            self.assertEqual(self.server.jobs.state(self.key)["status"], "files_ready")
+            second.unlink()
+            with self.assertRaises(ValueError):
+                self.agent.send(self.key, "", "work", pick)
+            self.assertEqual(len(prompts), 2)
+
+    def test_shortcut_http_browsing_and_read_only_request(self):
+        server = self.server
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        def post(route, data, *, origin=None):
+            conn = HTTPConnection(server.host, timeout=4)
+            try:
+                conn.request("POST", server.prefix + route, json.dumps(data), {
+                    "Content-Type": "application/json", "X-Studio-Action": route,
+                    "Origin": origin or "http://" + server.host})
+                response = conn.getresponse()
+                return response.status, response.read()
+            finally:
+                conn.close()
+
+        self.assertEqual(post("folders", {"path": ""}, origin="https://elsewhere.invalid")[0], 403)
+        self.assertEqual(post("folders", {"path": str(self.fixture.base)})[0], 409)
+        self.assertEqual(json.loads(post("folders", {"path": str(self.source)})[1])["videos"], ["一号.mp4"])
+        with mock.patch.object(agent, "invoke", return_value=("session-test", "检查结果", "produce")) as call:
+            data = dict(id=self.key, mode="chat", text="", choice=dict(id="check", video=None, seconds=None))
+            self.assertEqual(post("message", data)[0], 200)
+            self.assertEqual(call.call_count, 1)
+            self.assertIn("音轨", call.call_args.args[0])
+            self.assertEqual(server.jobs.state(self.key)["status"], "idle")
+            self.assertFalse(list(server.jobs.root.rglob("batch")))
+
     def test_reopen_same_folder_and_refuse_unconfigured_or_nested_only(self):
         self.assertEqual(self.agent.attach(f'"{self.source}"'), self.key)
         for value in (self.fixture.media.parent, self.source.parent, self.video, "原片"):
