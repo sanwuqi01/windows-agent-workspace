@@ -1,0 +1,375 @@
+#agentPanel.hasEditor .motion-in-chat,
+#iconLibrary [hidden] {
+  display: none !important;
+}
+#iconRecords {
+  align-self: center;
+  flex: none;
+  font-size: 12px;
+  color: #375831;
+  background: #f6faf1;
+  border-color: #cfdcc6;
+  gap: 6px;
+}
+#iconRecords::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border-radius: 4px;
+  background: linear-gradient(135deg, #b8df87 48%, #568352 49%);
+}
+#editPanel {
+  margin-bottom: 8px;
+}
+.editTabs,
+.artTabs,
+.artTools,
+.bundleTop,
+#editSettings > div,
+#reuseInfo,
+#iconLibrary header,
+#iconLibrary footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.editTabs {
+  background: #eff2f1;
+  border-radius: 9px;
+  padding: 3px;
+  gap: 4px;
+  margin-bottom: 9px;
+}
+.editTabs button {
+  height: 31px;
+  flex: 1;
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+  color: #66716b;
+  border-radius: 7px;
+}
+.editTabs button[aria-pressed="true"] {
+  color: #233a27;
+  background: #fff;
+  box-shadow: 0 1px 3px #1c35271c;
+  font-weight: 600;
+}
+#wholeEdit {
+  height: 30px;
+  font-weight: 600;
+  border-radius: 7px;
+  font-size: 13px;
+  padding: 0 13px;
+  color: #253723;
+  border-color: #c2e6a4;
+  background: #e4f7d5;
+}
+#wholeEdit:hover {
+  background: #d5f6b6;
+}
+.bundleTop {
+  margin: 7px 0;
+}
+#bundleCount {
+  font-size: 12px;
+  color: var(--muted);
+  margin-right: auto;
+}
+#editFeatures {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+#editFeatures button {
+  justify-content: flex-start;
+  font-size: 13px;
+  gap: 7px;
+  padding: 0 9px;
+  min-width: 0;
+  height: 38px;
+}
+#editFeatures i {
+  background: white;
+  border: 1px solid #b6c1b9;
+  border-radius: 4px;
+  width: 14px;
+  height: 14px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+#editFeatures button[aria-pressed="true"] {
+  background: #eff8e9;
+  color: #294e24;
+  border-color: #8ab16e;
+}
+#editFeatures button[aria-pressed="true"] i {
+  background: #42773d;
+  border-color: #42773d;
+}
+#editFeatures button[aria-pressed="true"] i::after {
+  content: "";
+  width: 4px;
+  height: 7px;
+  border: solid white;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+#editSettings > div {
+  font-size: 12px;
+  color: #49564b;
+  margin-top: 8px;
+}
+#editPanel select,
+#artSource {
+  border: 1px solid #dce1de;
+  background: white;
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-size: 12px;
+  height: 34px;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+#editPanel select {
+  flex: 1;
+}
+#editPanel #editLimit {
+  flex: 0 0 106px;
+}
+#editPanel #chooseArt {
+  margin-left: auto;
+}
+#reuseInfo img {
+  height: 44px;
+  width: 44px;
+  object-fit: contain;
+  background: #eee;
+  border-radius: 6px;
+}
+#reuseInfo b {
+  flex: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  min-width: 0;
+}
+#bundleHint:not(:empty) {
+  color: #506b46;
+  font-size: 12px;
+  margin-top: 6px;
+}
+#agentPanel.hasEditor .composeBox {
+  flex: none;
+}
+#agentPanel.hasEditor .composeBox > p {
+  display: none;
+}
+#iconLibrary {
+  width: min(950px, 94vw);
+  height: min(790px, 91vh);
+  max-height: 94vh;
+  max-width: 96vw;
+  border: none;
+  padding: 0;
+  color: var(--ink);
+  border-radius: 18px;
+  background: white;
+  box-shadow: 0 22px 80px #17222144;
+}
+#iconLibrary[open] {
+  display: flex;
+  flex-direction: column;
+}
+#iconLibrary::backdrop {
+  background: #14201ca6;
+}
+#iconLibrary header,
+#iconLibrary footer {
+  justify-content: space-between;
+  padding: 17px 23px;
+}
+#iconLibrary p,
+#artStatus,
+#artStats {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+#iconLibrary header h2 {
+  font-size: 19px;
+  margin: 0 0 4px;
+}
+.artTabs {
+  padding: 0 22px;
+  gap: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.artTabs button {
+  height: 41px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0 4px;
+  color: #727981;
+  font-size: 14px;
+  border-bottom: 2px solid transparent;
+}
+.artTabs [aria-pressed="true"] {
+  font-weight: 600;
+  color: #284829;
+  border-bottom-color: #588641;
+}
+.artTools {
+  justify-content: space-between;
+  padding: 12px 23px;
+}
+#artSource {
+  max-width: 66%;
+}
+#artList {
+  flex: 1;
+  display: grid;
+  align-content: start;
+  grid-template-columns: repeat(auto-fill, minmax(152px, 1fr));
+  gap: 12px;
+  padding: 4px 22px 20px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+#artList > p {
+  grid-column: 1/-1;
+  text-align: center;
+  padding: 55px 0;
+}
+#artList .artCard {
+  width: 100%;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+  align-items: stretch;
+  justify-content: flex-start;
+  height: auto;
+  padding: 7px;
+  text-align: left;
+  border: 1px solid #e2e7e3;
+  background: white;
+  border-radius: 12px;
+}
+#artList .artCard:hover {
+  border-color: #abc79c;
+}
+#artList .artCard[aria-pressed="true"] {
+  border-color: #5e8d4a;
+  background: #eef8e6;
+  box-shadow: 0 0 0 1px #5e8d4a;
+}
+.artCard span {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1 / 1;
+  min-height: 100px;
+  width: 100%;
+  background: repeating-conic-gradient(#e8ece9 0 25%, #f5f7f5 0 50%) 0/18px 18px;
+  border-radius: 8px;
+  overflow: hidden;
+  color: #6a7570;
+}
+.artCard img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  min-width: 0;
+}
+.artCard strong,
+.artCard small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 3px;
+}
+.artCard strong {
+  font-size: 13px;
+}
+.artCard small {
+  font-size: 11px;
+  color: #6b7770;
+  padding-bottom: 4px;
+}
+#iconLibrary footer {
+  border-top: 1px solid var(--line);
+}
+@media (max-height: 830px) {
+  #agentPanel.hasEditor .quickHead {
+    margin-bottom: 3px;
+  }
+  #editFeatures button {
+    height: 32px;
+  }
+  .editTabs {
+    margin-bottom: 4px;
+  }
+  .bundleTop {
+    margin: 3px 0 4px;
+  }
+  #editSettings > div {
+    margin-top: 5px;
+  }
+  #editPanel select {
+    height: 30px;
+  }
+  #agentPanel.hasEditor #transcript {
+    min-height: 52px;
+  }
+  #agentPanel.hasEditor #selectedSummary {
+    font-size: 11px;
+  }
+}
+@media (max-height: 735px) {
+  #agentPanel.hasEditor .binding > div + * {
+    max-height: 20px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #agentPanel.hasEditor #agentInput {
+    min-height: 41px;
+    height: 41px;
+  }
+  #agentPanel.hasEditor #reuseInfo img {
+    width: 32px;
+    height: 32px;
+  }
+  #agentPanel.hasEditor .sendActions {
+    margin-top: 5px;
+  }
+}
+@media (max-width: 630px) {
+  #editFeatures button {
+    font-size: 12px;
+    gap: 5px;
+    padding: 0 5px;
+  }
+  .artTabs {
+    gap: 7px;
+    padding: 0 9px;
+  }
+  .artTabs button {
+    font-size: 12px;
+  }
+  #artList {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding-inline: 12px;
+  }
+  #iconLibrary header,
+  #iconLibrary footer,
+  .artTools {
+    padding: 12px;
+  }
+  #iconRecords {
+    margin-top: 5px;
+  }
+}

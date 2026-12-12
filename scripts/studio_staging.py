@@ -19,10 +19,16 @@ else:
 
 
 class Operator(viewer.Reader):
-    media_policy = "media-src 'self'"
+    media_policy = "media-src 'self'; img-src 'self' data:"
 
     def do_GET(self):
         route = self.route()
+        if route and route.startswith("icon/"):
+            try:
+                image, _ = self.server.agent.icons.image(route[5:])
+            except studio_reader.READ_ERRORS:
+                return self.respond(404)
+            return self.respond(200, image, "image/png")
         if not route or not route.startswith("video/"):
             return super().do_GET()
         try:
@@ -120,8 +126,10 @@ class Studio(viewer.ReadOnlyServer):
         self.agent = studio_agent.Agent(config, self.jobs)
         super().__init__(config)
         for name, kind in (("", "text/html"), ("staging.js", "text/javascript"), ("staging.css", "text/css"),
+                           ("edit.js", "text/javascript"), ("edit.css", "text/css"),
                            ("agent.js", "text/javascript"), ("agent.css", "text/css")):
             self.assets[name] = ((viewer.UI / (name or "staging.html")).read_bytes(), kind)
+        self.readers["icon-history"] = self.agent.icons.catalog
         self.readers.update(data=self.snapshot, progress=self.jobs.progress, conversation=self.agent.public)
 
     def snapshot(self):

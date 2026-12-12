@@ -128,6 +128,7 @@ window.studioAgent = (() => {
 
   function expandTasks(open) {
     choices.hidden = !open;
+    window.editPanel.expand(open);
     el("showTasks").setAttribute("aria-expanded", String(open));
     el("showTasks").textContent = open ? "选择任务" : selected ? "更换任务 · " + selected.title : "选择任务";
   }
@@ -139,7 +140,9 @@ window.studioAgent = (() => {
   }
   function buildChoices() {
     choices.replaceChildren();
+    window.editPanel.bind(project, chooseTask);
     for (const option of project?.shortcuts || []) {
+      if (project.clips && ["captions", "rough", "draft", "motion"].includes(option.id)) continue;
       const b = document.createElement("button");
       b.dataset.taskId = option.id;
       b.innerHTML = "<strong>" + esc(option.title) + "</strong><small>" + esc(option.detail) + "</small>";
@@ -152,11 +155,12 @@ window.studioAgent = (() => {
     if (clips.length !== 1) clip.add(new Option(clips.length ? "请点选一条视频" : "素材已变更，请刷新", ""));
     for (const name of clips) clip.add(new Option(name, name));
     if (clips.includes(previous)) clip.value = previous;
-    if (selected && !project?.shortcuts.some((o) => o.id === selected.id)) selected = null;
+    if (selected && selected.id !== "edit" && !project?.shortcuts.some((o) => o.id === selected.id)) selected = null;
   }
   function renderChoices(busy) {
     const single = !!selected?.single,
       preview = selected?.id === "preview";
+    window.editPanel.render(busy);
     el("showTasks").disabled = busy;
     for (const b of choices.children) {
       b.setAttribute("aria-pressed", String(selected?.id === b.dataset.taskId));
@@ -184,6 +188,8 @@ window.studioAgent = (() => {
                 selected.title +
                 "」" +
                 (project?.clips && !single ? "，范围为当前文件夹的全部视频。" : "。");
+    if (selected?.id === "edit" && clip.value)
+      el("selectedSummary").textContent = window.editPanel.summary();
     input.placeholder = selected ? "补充要求（选填）" : "点选上方任务，或直接输入要求…";
     el("chatOnly").hidden = selected?.mode === "work";
     el("dispatch").hidden = selected?.mode === "chat";
@@ -191,8 +197,11 @@ window.studioAgent = (() => {
     el("chatOnly").disabled = el("clearTask").disabled = busy;
     el("dispatch").disabled = busy || (single && !clip.value);
   }
-  el("showTasks").onclick = () => expandTasks(choices.hidden);
-  el("clearTask").onclick = () => chooseTask(null);
+  el("showTasks").onclick = () => expandTasks(el("showTasks").getAttribute("aria-expanded") !== "true");
+  el("clearTask").onclick = () => {
+    if (selected?.id === "edit") window.editPanel.clear();
+    chooseTask(null);
+  };
   clip.onchange = () => render();
   for (const b of el("durations").children)
     b.onclick = () => {
@@ -314,6 +323,7 @@ window.studioAgent = (() => {
         video: use.single ? clip.value : null,
         seconds: use.id === "preview" ? seconds : null,
       };
+    if (use?.id === "edit") body.choice = window.editPanel.payload(clip.value);
     issue = "";
     pending = true;
     if (mode !== "bind") expandTasks(false);
@@ -331,6 +341,7 @@ window.studioAgent = (() => {
         input.value = "";
         record = null;
         selected = null;
+        window.editPanel.clear();
         expandTasks(true);
         last = "";
       } else {
@@ -343,6 +354,7 @@ window.studioAgent = (() => {
         await request;
         if (mode === "work" && key === id) await refresh();
         if (key === id) {
+          window.editPanel.clear();
           expandTasks(true);
           transcript.scrollTop = transcript.scrollHeight;
         }
@@ -381,6 +393,7 @@ window.studioAgent = (() => {
   return {
     open: () => open(false),
     select(task) {
+      window.editPanel.project(task);
       if (task.previews?.length) {
         const preview = document.createElement("section");
         preview.className = "panel videoPreview";

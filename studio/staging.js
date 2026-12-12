@@ -49,7 +49,7 @@ window.studioStage = (() => {
       s.error ||
       (s.raw && !s.busy
         ? {
-            idle: "打开 DSH 对话，写下制作要求，先检查原片再按计划执行。",
+            idle: "点「向 DSH 派工」，可选整套剪辑，也可勾选需要的步骤。",
             intake_done: "工作副本已生成，可以继续向 DSH 派工。",
             needs_input: s.artifacts?.length
               ? "本轮已生成文件，请查看下方产物和 DSH 回复中的待确认项。"
