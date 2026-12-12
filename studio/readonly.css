@@ -1,0 +1,334 @@
+:root {
+  --side: 245px;
+  --row: 47px;
+}
+aside {
+  overflow: auto;
+}
+nav button {
+  padding: 0 10px;
+  font-size: 13px;
+  gap: 6px;
+  height: 44px;
+}
+nav strong {
+  font-weight: 500;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+nav button.active strong {
+  font-weight: 650;
+}
+nav p {
+  font-size: 12px;
+  color: #757e86;
+}
+.privacy {
+  margin-top: auto;
+  padding: 20px 10px;
+  color: #858e96;
+  font-size: 12px;
+  line-height: 1.9;
+}
+.top .mode,
+.source {
+  border-radius: 6px;
+  background: #eaf6e5;
+  color: #32623c;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.mode i {
+  margin-right: 4px;
+  vertical-align: 2px;
+}
+.top .mode i {
+  background: #449361;
+}
+.top #refresh {
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+}
+.top #refresh:hover {
+  background: var(--ground);
+}
+#picker {
+  display: none;
+}
+#notice:not(:empty) {
+  padding: 12px 15px;
+  margin-bottom: 18px;
+  background: #fff3d7;
+  border-radius: 10px;
+  color: #754b1d;
+}
+.source {
+  background: #e5ebf7;
+  color: #40577b;
+  white-space: nowrap;
+}
+.timeline {
+  min-height: 0;
+}
+.tracks {
+  grid-template-columns: 126px minmax(0, 1fr);
+  max-height: 450px;
+  align-content: start;
+}
+.legend > div {
+  padding-left: 14px;
+}
+.legend .time {
+  font-size: 14px;
+}
+.legend .time,
+.ruler {
+  position: sticky;
+  top: 0;
+  background-color: #24282b;
+  z-index: 2;
+}
+.clip {
+  padding: 0 3px;
+}
+.clip.point {
+  padding: 0;
+  background: var(--ink);
+  opacity: 0.86;
+  height: 45%;
+  top: 28%;
+}
+.clip.subtitles {
+  background: #4b5c70;
+  box-shadow: inset 0 0 0 1px #99aebe40;
+  padding: 0 2px;
+}
+.timeline footer span {
+  white-space: nowrap;
+}
+#detail {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  color: #d9e1e5;
+}
+.timeline > p {
+  margin: auto;
+  color: #cbd4dc;
+  padding: 30px;
+}
+.timeline .controls .icon {
+  font-size: 10px;
+}
+.play {
+  font-size: 12px;
+}
+.words,
+.files {
+  display: flex;
+  flex-direction: column;
+}
+.panel header {
+  height: 61px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.panel header span {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 12px;
+  margin-left: 8px;
+}
+#lines {
+  flex: 1 1 0;
+  overflow: auto;
+  min-height: 180px;
+  scrollbar-width: thin;
+  padding: 8px;
+}
+#lines button {
+  display: flex;
+  width: 100%;
+  text-align: left;
+  justify-content: flex-start;
+  padding: 10px 12px;
+  border: none;
+  line-height: 1.55;
+  white-space: normal;
+  height: auto;
+  gap: 12px;
+}
+#lines time {
+  flex: none;
+  color: #848d96;
+  font:
+    12px/20px ui-monospace,
+    Consolas,
+    monospace;
+}
+#lines .current {
+  color: #203c23;
+  background: #edf6e4;
+  font-weight: 600;
+}
+#lines .current time {
+  color: #45784a;
+}
+.files {
+  margin-top: 20px;
+}
+#filter {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 7px 11px;
+  font-size: 12px;
+  width: 210px;
+  max-width: 43%;
+}
+.fileRow {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr) 100px 72px;
+  gap: 16px;
+  align-items: center;
+  border-bottom: 1px solid #eef0f2;
+  padding: 12px 20px;
+  font-size: 13px;
+}
+.fileRow:last-child {
+  border: 0;
+}
+.fileRow b {
+  font-weight: 500;
+  color: #57636a;
+}
+.fileRow strong,
+.fileRow small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.fileRow small {
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 3px;
+  font-weight: 400;
+  user-select: all;
+}
+.fileRow span {
+  color: #617078;
+  font-size: 12px;
+  text-align: right;
+}
+.fileRow span.missing {
+  color: #a4412e;
+}
+.fileRow .link {
+  color: #346342;
+  font-size: 12px;
+}
+#results p,
+#lines p {
+  padding: 20px;
+}
+@media (max-width: 1350px) {
+  :root {
+    --side: 218px;
+    --row: 43px;
+  }
+  aside {
+    padding: 0 9px;
+  }
+  nav button {
+    font-size: 12px;
+  }
+  .tracks {
+    grid-template-columns: 110px minmax(0, 1fr);
+  }
+  .work {
+    grid-template-columns: minmax(0, 1fr) 260px;
+    gap: 16px;
+  }
+}
+@media (max-width: 1110px) {
+  :root {
+    --side: 0px;
+  }
+  #picker {
+    display: block;
+    min-width: 0;
+    border: none;
+    background: white;
+    color: var(--ink);
+    font-size: 13px;
+  }
+  .crumb {
+    display: none;
+  }
+  .top > div:first-child {
+    flex: 1;
+  }
+  .mode {
+    flex: none;
+  }
+}
+@media (max-width: 890px) {
+  .work {
+    grid-template-columns: 1fr;
+  }
+  #lines {
+    max-height: 235px;
+    flex-basis: 235px;
+  }
+  .fileRow {
+    grid-template-columns: 90px minmax(0, 1fr) 74px 60px;
+    gap: 10px;
+  }
+}
+@media (max-width: 600px) {
+  .top,
+  .panel header,
+  .fileRow {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .title h1 {
+    font-size: 19px;
+  }
+  .tracks {
+    grid-template-columns: 82px minmax(0, 1fr);
+  }
+  .legend > div {
+    padding-left: 6px;
+  }
+  .legend .time {
+    font-size: 12px;
+  }
+  .fileRow {
+    grid-template-columns: minmax(0, 1fr) 68px;
+    row-gap: 3px;
+    padding-block: 10px;
+  }
+  .fileRow > div {
+    grid-area: 2/1;
+  }
+  .fileRow span {
+    grid-area: 1/2;
+  }
+  .timeline .controls .icon {
+    font-size: 9px;
+  }
+  .panel header span {
+    font-size: 10px;
+  }
+  #stamp {
+    display: none;
+  }
+  .timeline footer {
+    padding: 0 12px;
+  }
+}
