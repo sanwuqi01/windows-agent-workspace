@@ -22,10 +22,12 @@ import namebar_track
 from namebar_track import inject_namebar_track
 import paths
 
-STYLE_IDS = {
+ORIGINAL_STYLES = {
     "vertical_upright_name_left", "vertical_upright_name_right", "horizontal_blue",
     "horizontal_white", "horizontal_duotone",
 }
+PAIRED_STYLES = {f"{layout}_{style}" for layout in ("horizontal", "vertical")
+                 for style in ("jade", "paper", "cinema")}
 DOCTOR = {"name": " 李明 ", "org": "广济医疗", "title": "副主任医师"}
 DOCTOR_ARGS = ["--name", DOCTOR["name"], "--org", DOCTOR["org"], "--title", DOCTOR["title"]]
 
@@ -75,16 +77,16 @@ class RenderTests(NamebarTestCase):
     def test_list_styles_and_check(self):
         result = self.cli("list-styles")
         self.assertEqual(result["default"], "vertical_upright_name_left")
-        self.assertEqual({row["id"] for row in result["styles"]}, STYLE_IDS)
+        self.assertEqual({row["id"] for row in result["styles"]}, ORIGINAL_STYLES | PAIRED_STYLES)
         spec = write_json(self.work / "spec.json", DOCTOR)
         checked = self.cli("check", "--spec", spec)
         self.assertEqual(checked["preset"], result["default"])
-        self.assertEqual((checked["name_size"], checked["details_size"]), (92, 34))
+        self.assertEqual((checked["name_size"], checked["details_size"]), (88, 36))
         self.assertTrue(Path(checked["font_heavy"]).is_file())
         self.cli("check", "--spec", spec, "--name", "李明", error="择一")
 
     def test_five_styles_rgba_geometry_colors_and_logo(self):
-        for preset in STYLE_IDS:
+        for preset in ORIGINAL_STYLES:
             with self.subTest(preset=preset):
                 output = self.work / f"{preset}.png"
                 self.cli("render", *DOCTOR_ARGS, "--preset", preset, "--out", output)
@@ -96,13 +98,17 @@ class RenderTests(NamebarTestCase):
                     self.assertIsNone(alpha.crop((340, 740, 740, 1220)).getbbox())
                     self.assertIsNone(alpha.crop((0, 1560, 1080, 1920)).getbbox())
                     if preset.startswith("vertical"):
-                        self.assertEqual(alpha.getbbox(), (68, 442, 328, 1288))
-                        self.assertEqual(image.getpixel((72, 870)), (255, 255, 255, 255))
-                        self.assertEqual(image.getpixel((198, 930)), (255, 196, 0, 255))
-                        logo = image.crop((136, 455, 260, 579))
-                        name_region = (85, 630, 187, 1256) if preset.endswith("_left") else (209, 630, 311, 1256)
+                        left, top, right, bottom = alpha.getbbox()
+                        self.assertLessEqual(bottom - top, 460)
+                        self.assertLessEqual(right, 340)
+                        self.assertGreater(alpha.getpixel((62, 745)), 0)  # soft edge outside the card
+                        self.assertLess(alpha.getpixel((62, 745)), 60)
+                        self.assertGreater(image.getpixel((76, 620))[0], image.getpixel((76, 900))[0])
+                        center = 132 if preset.endswith("_left") else 248
+                        logo = image.crop((center - 29, 579, center + 29, 637))
+                        name_region = (center - 47, 654, center + 47, 926)
                         name_crop = image.crop(name_region)
-                        self.assertIn((11, 63, 140, 255),
+                        self.assertIn((14, 48, 70, 255),
                                       {color for _, color in name_crop.getcolors(name_crop.width * name_crop.height)})
                     else:
                         self.assertEqual(alpha.getbbox(), (66, 1222, 832, 1434))
@@ -119,6 +125,38 @@ class RenderTests(NamebarTestCase):
                     self.assertIn((1, 172, 187, 255), colors)
                     self.assertIn((255, 241, 0, 255), colors)
 
+    def test_paired_styles_fit_maximum_fields_and_keep_screen_safe(self):
+        for preset in sorted(PAIRED_STYLES):
+            with self.subTest(preset=preset):
+                out = self.work / f"{preset}.png"
+                self.cli("render", "--name", "欧阳海宁", "--org", "广" * 12, "--title", "医" * 12,
+                         "--order", "title_first", "--preset", preset, "--out", out)
+                style = namebar.select_style(preset)
+                with Image.open(out) as image:
+                    self.assertEqual((image.mode, image.size), ("RGBA", (1080, 1920)))
+                    alpha = image.getchannel("A")
+                    self.assertIsNone(alpha.crop((340, 740, 740, 1220)).getbbox())
+                    self.assertIsNone(alpha.crop((0, 1560, 1080, 1920)).getbbox())
+                    for section in ("logo", "name", "details"):
+                        x, y, w, h = style[section]["box"]
+                        self.assertEqual(alpha.crop((x, y, x + w, y + h)).getextrema()[1], 255)
+                    if "feather" in style["card"]:
+                        x, y, w, h = style["card"]["box"]
+                        self.assertEqual(alpha.getpixel((x, y + h // 2)), style["card"]["opacity"])
+                        self.assertEqual(alpha.getpixel((x + w - 1, y + h // 2)), 0)
+
+    def test_horizontal_rows_preserve_order_and_check_both_regions(self):
+        for preset in ("horizontal_jade", "horizontal_paper"):
+            raw = read_json(MODULE / "styles" / f"{preset}.json")
+            style = namebar.select_style(preset)
+            spec = namebar.validate_spec({**DOCTOR, "preset": preset, "order": "title_first"})
+            _, rows = namebar.prepare_layout(spec, style, namebar.resolve_font(style["name"].get("font", "heavy")),
+                                             namebar.resolve_font("regular"))
+            self.assertEqual([run[0] for run in rows.runs], [DOCTOR["title"], DOCTOR["org"]])
+            raw["details"]["second_box"] = raw["name"]["box"]
+            with self.assertRaisesRegex(ValueError, "不得重叠"):
+                namebar._validate_style(raw)
+
     def test_crop_and_double_resolution(self):
         full = self.work / "double.png"
         cropped = self.work / "crop.png"
@@ -126,10 +164,12 @@ class RenderTests(NamebarTestCase):
         self.cli("render", *DOCTOR_ARGS, "--2x", "--crop", "--out", cropped)
         with Image.open(full) as original, Image.open(cropped) as cut:
             self.assertEqual(original.size, (2160, 3840))
-            self.assertEqual(cut.size, (520, 1692))
+            self.assertLessEqual(cut.height, 920)
+            self.assertGreater(cut.height, 812)
+            self.assertIsNone(original.getchannel("A").crop((680, 1480, 1480, 2440)).getbbox())
             self.assertEqual(cut.mode, "RGBA")
             self.assertEqual(cut.tobytes(), original.crop(original.getchannel("A").getbbox()).tobytes())
-            self.assertGreater(cut.getchannel("A").histogram()[128], 0)
+            self.assertTrue(any(cut.getchannel("A").histogram()[1:128]))
 
     def test_title_first_renders_the_other_order(self):
         first = self.work / "org.png"
@@ -138,8 +178,11 @@ class RenderTests(NamebarTestCase):
         result = self.cli("render", *DOCTOR_ARGS, "--order", "title_first", "--out", second)
         self.assertEqual(result["order"], "title_first")
         with Image.open(first) as org, Image.open(second) as title:
-            self.assertEqual(org.crop((85, 610, 187, 1256)).tobytes(), title.crop((85, 610, 187, 1256)).tobytes())
-            self.assertNotEqual(org.crop((209, 610, 311, 1256)).tobytes(), title.crop((209, 610, 311, 1256)).tobytes())
+            self.assertEqual(org.crop((85, 654, 179, 926)).tobytes(), title.crop((85, 654, 179, 926)).tobytes())
+            col1, col2 = (206, 582, 253, 924), (253, 582, 300, 924)
+            self.assertEqual(org.crop(col1).tobytes(), title.crop(col2).tobytes())
+            self.assertEqual(org.crop(col2).tobytes(), title.crop(col1).tobytes())
+            self.assertNotEqual(org.crop(col1).tobytes(), title.crop(col1).tobytes())
         spec = namebar.validate_spec({**DOCTOR, "order": "title_first"})
         self.assertEqual(spec.detail_parts, (DOCTOR["title"], DOCTOR["org"]))
 
@@ -221,21 +264,37 @@ class RenderTests(NamebarTestCase):
                     self.assertEqual((image.size, image.mode), ((1080, 1920), mode))
                     for actual, expected in zip(image.getpixel((0, 0)), (9, 40, 95)):
                         self.assertLessEqual(abs(actual - expected), 3)
-                    self.assertGreater(min(image.getpixel((72, 870))[:3]), 247)
+                    self.assertGreater(min(image.getpixel((76, 870))[:3]), 210)
+
+    def test_vertical_columns_fit_long_fields_and_reserve_shadow_margin(self):
+        for preset in ("vertical_upright_name_left", "vertical_upright_name_right"):
+            with self.subTest(preset=preset):
+                args = ["--name", "欧阳海宁", "--org", "广" * 12, "--title", "医" * 12, "--preset", preset]
+                sizes = self.cli("check", *args)
+                self.assertEqual(sizes["name_size"], 62)
+                self.assertTrue(24 <= sizes["details_size"] < 36)
+                raw = read_json(MODULE / "styles" / f"{preset}.json")
+                raw["card"]["shadow"] = 10
+                self.cli("check", *args, "--style-file", write_json(self.work / "unsafe.json", raw), error="人脸保护区")
 
     def test_auto_shrink_and_fail_closed_at_minimum(self):
+        # Frozen single-column styles retain the original separator and fixed tracking.
+        legacy = read_json(MODULE / "styles" / "vertical_upright_name_left.json")
+        legacy["details"] = {"box": [206, 582, 94, 342], "size": 34, "min_size": 24,
+                             "tracking": 2, "color": "muted"}
         for preset in ("vertical_upright_name_left", "horizontal_white"):
             with self.subTest(preset=preset):
-                common = ["--name", "欧阳海宁", "--org", "广" * 11, "--preset", preset]
-                sizes = self.cli("check", *common, "--title", "医" * 7)
+                common = ["--name", "欧阳海宁", "--preset", preset]
+                if preset.startswith("vertical"):
+                    common.extend(["--style-file", write_json(self.work / "legacy.json", legacy)])
+                sizes = self.cli("check", *common, "--org", "广" * (4 if preset.startswith("vertical") else 11),
+                                 "--title", "医" * 7)
                 self.assertLess(sizes["details_size"], 34)
                 self.assertGreaterEqual(sizes["details_size"], 24)
-                if preset.startswith("vertical"):
-                    self.assertEqual(sizes["name_size"], 84)
                 out = self.work / "keep.png"
                 out.write_bytes(b"existing")
-                self.cli("render", "--name", "欧阳海宁", "--org", "广" * 12, "--title", "医" * 12,
-                         "--preset", preset, "--out", out, error="24px 仍放不下")
+                self.cli("render", *common, "--org", "广" * 12, "--title", "医" * 12,
+                         "--out", out, error="24px 仍放不下")
                 self.assertEqual(out.read_bytes(), b"existing")
 
     def test_placeholders_bad_fields_and_missing_fonts_or_glyphs(self):

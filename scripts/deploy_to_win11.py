@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # an explicit path: a tracked JSON file can also be a real delivery ledger.
 CODE_DIRS = {
     "tools", "scripts", "scripts/tests", "medical-motion", "medical-motion/tests",
-    "medical-motion/styles/视频包装效果-竖屏-纸感", "chapter-progress-bar",
+    "chapter-progress-bar",
     "chapter-progress-bar/chapterbar", "chapter-progress-bar/tools", "chapter-progress-bar/tests",
     "cut-workbench-dashboard", "talking-head-auot-cut", "kuaizi-empty-shot/edge-routing",
     "kuaizi-empty-shot/00_项目_筷子平台接入/03_skill_通用生成技能",
@@ -26,9 +26,15 @@ CODE_DIRS = {
     "namebar", "namebar/tests",
 }
 ASSETS = {
-    "AGENTS.md", "README.md", "docs/dsh-storyboard.md", "medical-motion/docs/visual-system.md",
-    "medical-motion/styles/index.json", "medical-motion/examples/shot-design-system.html",
-    "medical-motion/examples/visit-notes.html", "cut-workbench-dashboard/cordis.patch.yml",
+    "AGENTS.md", "README.md",
+    "studio/index.html", "studio/studio.js", "studio/demo.js", "studio/studio.css",
+    "themes/clinical-blue@1.0.0.json", "themes/editorial-dark@1.0.0.json",
+    "docs/ASSETS.md", "docs/ITEM_EDITS.md", "docs/VISUAL.md", "docs/STUDIO.md",
+    "presets/clinical-blue@1.0.0.json", "presets/editorial-dark@1.0.0.json",
+    "chapter-progress-bar/examples/demo16s/style.json", "chapter-progress-bar/examples/demo16s/style.alt-red.json",
+    "scripts/backend-requirements.txt", "docs/BACKEND.md", "docs/RENDER_CACHE.md",
+    "docs/PRODUCTION.md", "docs/PRESETS.md", "docs/DELIVERY.md",
+    "cut-workbench-dashboard/cordis.patch.yml",
     "cut-workbench-dashboard/icon.svg", "cut-workbench-dashboard/package.json",
     "cut-workbench-dashboard/locale/en.json", "cut-workbench-dashboard/locale/zh.json",
     "kuaizi-empty-shot/edge-routing/edits.json",
@@ -42,9 +48,10 @@ ASSETS = {
     "namebar/styles/horizontal_blue.json",
     "namebar/styles/horizontal_white.json",
     "namebar/styles/horizontal_duotone.json",
+    "namebar/styles/horizontal_jade.json", "namebar/styles/vertical_jade.json",
+    "namebar/styles/horizontal_paper.json", "namebar/styles/vertical_paper.json",
+    "namebar/styles/horizontal_cinema.json", "namebar/styles/vertical_cinema.json",
 }
-ASSETS.update("medical-motion/styles/视频包装效果-竖屏-纸感/" + name for name in
-              ("tokens.json", "theme.css", "template.html", "README.md"))
 
 
 def managed(name):
@@ -120,6 +127,17 @@ try {
     return "powershell.exe -NoLogo -NoProfile -NonInteractive -InputFormat None -EncodedCommand " + encoded
 
 
+def release_diff(files, previous):
+    """Compare only manifests, never infer ownership from a remote directory scan."""
+    if not isinstance(previous, list) or not all(isinstance(n, str) for n in previous):
+        raise ValueError("上次部署清单必须含 files 字符串数组")
+    untracked = git("ls-files", "--others", "--exclude-standard", "-z").decode().split("\0")
+    return {
+        "omitted": sorted(n for n in untracked if n and managed(n)),
+        "retired_candidates": sorted(set(previous) - set(files)),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--allow-dirty", action="store_true")
@@ -127,7 +145,11 @@ def main():
     parser.add_argument("--host", default="office-win11")
     parser.add_argument("--remote-root", default="F:/agent")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--previous-manifest", type=Path, help="上一次成功发布保存的 JSON 清单")
+    parser.add_argument("--save-manifest", type=Path, help="成功发布后保存清单，用于下次比对")
     args = parser.parse_args()
+    if args.save_manifest and (args.dry_run or args.save_manifest.exists() or not args.save_manifest.parent.is_dir()):
+        parser.error("--save-manifest 仅供正式发布，须为已有目录下的新文件")
     if git("status", "--porcelain") and not args.allow_dirty:
         parser.error("工作区有未提交改动，请先核对或指定 --allow-dirty")
     sha = git("rev-parse", "--short", "HEAD").decode().strip()
@@ -152,10 +174,24 @@ def main():
         files.append(name)
     if not files:
         raise ValueError("未找到受管文件")
-    print(json.dumps({"host": args.host, "root": args.remote_root, "backup": "_backup/" + release,
-                      "files": files}, ensure_ascii=False, indent=2), flush=True)
+    if args.previous_manifest:
+        manifest = json.loads(args.previous_manifest.read_text(encoding="utf-8-sig"))
+        if (not isinstance(manifest, dict) or manifest.get("host") != args.host
+                or PureWindowsPath(manifest.get("root") or "") != PureWindowsPath(args.remote_root)):
+            raise ValueError("上次部署的主机或工作区不符")
+        previous = manifest.get("files")
+    else:
+        previous = [n for n in git("ls-tree", "-r", "--name-only", "-z", "HEAD").decode().split("\0")
+                    if n and managed(n)]
+    diff = release_diff(files, previous)
+    report = json.dumps({"host": args.host, "root": args.remote_root, "backup": "_backup/" + release,
+                         "baseline": str(args.previous_manifest or "HEAD"), **diff,
+                         "files": files}, ensure_ascii=False, indent=2)
+    print(report, flush=True)
     if args.dry_run:
         return
+    if diff["omitted"]:
+        parser.error("有未纳入 Git 的受管文件，请核对 omitted 后再发布")
     with tempfile.TemporaryDirectory() as tmpdir:
         pack_path = Path(tmpdir) / f"{release}.tar"
         with tarfile.open(pack_path, mode="w", dereference=True) as archive:
@@ -175,6 +211,10 @@ def main():
             ["ssh", "-n", "-T", "-o", "BatchMode=yes", "-F", str(args.ssh_config), "--", args.host, command],
             check=True,
         )
+
+    if args.save_manifest:
+        with args.save_manifest.open("x", encoding="utf-8") as stream:
+            stream.write(report + "\n")
 
 
 if __name__ == "__main__":

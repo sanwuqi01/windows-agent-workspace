@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "horizontal_cinema",
+  "label": "H3 光影 · 悬浮横排",
+  "layout": "horizontal",
+  "card": {"box": [0, 1220, 910, 338], "radius": 0, "fill": "#0B1B29", "border_width": 0, "opacity": 56, "feather": [420, 115]},
+  "logo": {"center": [94, 1432], "diameter": 52, "rings": false},
+  "name": {"box": [66, 1264, 420, 109], "size": 86, "min_size": 58, "color": "white"},
+  "details": {"box": [138, 1402, 670, 60], "size": 38, "min_size": 24, "color": "white", "divider": "·"},
+  "accent": {"box": [68, 1381, 540, 3], "color": "#F5D5A6"}
+}

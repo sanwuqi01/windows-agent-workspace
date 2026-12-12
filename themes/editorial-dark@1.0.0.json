@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "id": "editorial-dark",
+  "version": "1.0.0",
+  "label": "深色编辑",
+  "extends": "clinical-blue@1.0.0",
+  "tokens": {
+    "background": "#17191D",
+    "surface": "#262931",
+    "brand": "#F7A366",
+    "accent": "#FFD700",
+    "heading": "#FFFFFF",
+    "text": "#FFF5EA",
+    "muted": "#DBC3B1",
+    "border": "#7A5F51",
+    "shadow": "#18110E"
+  },
+  "styles": {
+    "chapter": {"font_size": 32},
+    "namebar": {"split_fill": "#38303A"}
+  }
+}

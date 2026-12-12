@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "editorial-dark",
+  "version": "1.0.0",
+  "label": "深色编辑·精简包装",
+  "modules": {
+    "chapter": {"enabled": true, "params": {"style": "../chapter-progress-bar/examples/demo16s/style.alt-red.json"}},
+    "namebar": {"enabled": true, "params": {"preset": "horizontal_duotone", "style_file": "../namebar/styles/horizontal_duotone.json", "order": "title_first"}},
+    "icons": {"enabled": false, "params": {"min_gap": 1.0, "tail_guard": 2.0}},
+    "kinetic": {"enabled": true, "params": {"workers": 2, "prores_mov": false}},
+    "sfx": {"enabled": false, "params": {}},
+    "shots": {"enabled": false, "params": {"mode": "kuaizi_only"}},
+    "compose": {"enabled": true, "params": {"subtitle_style": true, "pack": false}}
+  }
+}

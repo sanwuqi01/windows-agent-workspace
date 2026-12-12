@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "clinical-blue",
+  "version": "1.0.0",
+  "label": "临床蓝·完整包装",
+  "modules": {
+    "chapter": {"enabled": true, "params": {"style": "../chapter-progress-bar/examples/demo16s/style.json"}},
+    "namebar": {"enabled": true, "params": {"preset": "vertical_upright_name_left", "style_file": "../namebar/styles/vertical_upright_name_left.json", "order": "org_first"}},
+    "icons": {"enabled": true, "params": {"min_gap": 0.5, "tail_guard": 1.5}},
+    "kinetic": {"enabled": true, "params": {"workers": 2, "prores_mov": false}},
+    "sfx": {"enabled": true, "params": {}},
+    "shots": {"enabled": true, "params": {"mode": "kuaizi_only"}},
+    "compose": {"enabled": true, "params": {"subtitle_style": true, "pack": true}}
+  }
+}

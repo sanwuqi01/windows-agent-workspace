@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "id": "clinical-blue",
+  "version": "1.0.0",
+  "label": "临床蓝",
+  "tokens": {
+    "background": "#F3F7FC",
+    "surface": "#FFFFFF",
+    "brand": "#1E6FFF",
+    "accent": "#FFF589",
+    "heading": "#0B3F8C",
+    "text": "#FFFFFF",
+    "muted": "#475B70",
+    "border": "#C2D2E4",
+    "shadow": "#131A26"
+  },
+  "styles": {
+    "chapter": {"background": "$background", "cell": "$surface", "progress": "$brand", "text": "$heading", "stroke": "$surface", "cell_border": "$border", "font_size": 30},
+    "namebar": {"card_fill": "$surface", "card_border": "$border", "name_color": "$heading", "details_color": "$muted", "accent_color": "$brand", "split_fill": "$background", "split_rule": "$brand"},
+    "kinetic": {"accent_color": "$accent"},
+    "subtitle": {"color": "$text", "shadow_color": "$shadow"},
+    "timeline": {"subtitle_top": 0.77, "subtitle_bottom": 0.93, "side_margin": 0.06, "minimum_cut_gap_s": 0.5, "maximum_quiet_gap_s": 18}
+  }
+}

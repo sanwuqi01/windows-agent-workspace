@@ -1,59 +1,67 @@
 {
   "schema_version": 1,
   "id": "vertical_upright_name_right",
-  "label": "竖排直立·姓名在右",
+  "label": "青瓷竖排·姓名在右",
   "layout": "vertical",
   "card": {
     "box": [
-      68,
-      450,
-      260,
-      838
+      66,
+      550,
+      248,
+      406
     ],
-    "radius": 38,
+    "radius": 16,
     "fill": "white",
-    "border": "border",
-    "border_width": 2
+    "opacity": 244,
+    "shadow": 8,
+    "border_width": 0,
+    "tint": 9
   },
   "logo": {
     "center": [
-      198,
-      517
+      248,
+      608
     ],
-    "diameter": 150
+    "diameter": 58,
+    "rings": false
   },
   "name": {
     "box": [
-      209,
-      610,
-      102,
-      646
+      201,
+      654,
+      94,
+      272
     ],
-    "size": 92,
-    "min_size": 82,
-    "color": "primary",
-    "four_char_size": 84,
-    "tracking": 7
+    "size": 88,
+    "min_size": 56,
+    "color": "#0E3046",
+    "four_char_size": 62,
+    "tracking": 26,
+    "min_tracking": 8
   },
   "details": {
     "box": [
-      85,
-      610,
-      102,
-      646
+      80,
+      582,
+      94,
+      342
     ],
-    "size": 34,
+    "columns": 2,
+    "size": 36,
     "min_size": 24,
-    "color": "muted",
-    "tracking": 2
+    "color": "#285266",
+    "tracking": 10,
+    "min_tracking": 2,
+    "title_tint": 36
   },
   "accent": {
     "box": [
-      194,
-      617,
-      8,
-      620
+      185,
+      592,
+      4,
+      322
     ],
-    "color": "accent"
+    "color": "#009FA5",
+    "tip_height": 52
   }
 }

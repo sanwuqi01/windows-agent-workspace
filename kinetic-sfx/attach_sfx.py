@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path, PureWindowsPath
 import sys
@@ -67,6 +68,7 @@ def build_sfx_plan(
 
         dur_s = float(cat["max_duration_s"])
         items.append({
+            "id": f"{beat_id}:{ev.get('segment', '')}",
             "beat_id": beat_id,
             "segment": ev.get("segment", ""),
             "anim": ev.get("anim", ""),
@@ -181,6 +183,41 @@ def inject_sfx_into_draft(
     target = output_path or draft_content_path
     target.write_text(json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8")
     return sfx_plan
+
+
+def apply_sfx(draft: dict, manifest_path: Path, sfx_root: str | None = None) -> int:
+    """Validate selected media and add the managed audio track in memory."""
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    plan = build_sfx_plan(manifest, sfx_root=sfx_root, check_files=True)
+    _inject_sfx_data(draft, plan)
+    return plan["count"]
+
+
+def apply_sfx_plan(draft: dict, plan_path: Path) -> int:
+    """Apply a resolved plan, including any per-event media replacements."""
+    plan = json.loads(plan_path.read_text(encoding="utf-8-sig"))
+    if (not isinstance(plan, dict) or plan.get("schema_version") != 1 or plan.get("track_name") != TRACK_NAME
+            or not isinstance(plan.get("items"), list) or plan.get("count") != len(plan["items"])):
+        raise ValueError(f"文字动效音效清单格式错误：{plan_path}")
+    items = []
+    previous_end = 0
+    for item in plan["items"]:
+        if (not isinstance(item, dict)
+                or not all(isinstance(item.get(key), str) and item[key].strip() for key in ("path", "name"))
+                or not all(type(item.get(key)) in (int, float) and math.isfinite(item[key])
+                           for key in ("start_s", "duration_s", "volume"))):
+            raise ValueError(f"文字动效音效项格式错误：{plan_path}")
+        start = round(item["start_s"] * 1_000_000)
+        length = round(item["duration_s"] * 1_000_000)
+        if start < previous_end or length <= 0 or not 0 <= item["volume"] <= 1:
+            raise ValueError(f"文字动效音效项重叠或时长、音量无效：{plan_path}")
+        previous_end = start + length
+        media = (plan_path.parent / item["path"]).resolve()
+        if not media.is_file() or not media.stat().st_size:
+            raise FileNotFoundError(f"精选音效文件不存在或为空：{media}")
+        items.append({**item, "path": str(media)})
+    _inject_sfx_data(draft, {**plan, "items": items})
+    return len(items)
 
 
 def main(argv: list[str] | None = None) -> int:

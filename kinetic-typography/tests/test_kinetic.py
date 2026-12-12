@@ -1,4 +1,4 @@
-"""Unit tests for Pure Kinetic Typography schema and Jianying native track builder."""
+"""Unit tests for Pure Kinetic Typography renderer and schema."""
 import json
 import os
 from pathlib import Path
@@ -10,7 +10,6 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import schema
-import jianying_tracks
 
 
 class KineticRendererTests(unittest.TestCase):
@@ -169,37 +168,6 @@ class KineticSchemaTests(unittest.TestCase):
         tx, ty = schema.px_to_jianying_transform(540, 1688)
         self.assertEqual(tx, 0.0)
         self.assertAlmostEqual(ty, -0.3791667, places=6)
-
-    def test_jianying_native_injection_is_idempotent_and_guards_encrypted(self):
-        plan = {
-            "shots": [
-                {
-                    "id": "kt-01",
-                    "template": "headline_punch",
-                    "start_s": 5.32,
-                    "duration_s": 3.44,
-                    "fields": {"headline": "孕前就要补", "subline": "提前 3 个月"},
-                }
-            ]
-        }
-        with tempfile.TemporaryDirectory() as folder:
-            draft_path = Path(folder) / "draft_content.json"
-            draft_path.write_text(json.dumps({"tracks": [], "materials": {"texts": []}}), encoding="utf-8")
-            jianying_tracks.inject_into_draft(draft_path, plan)
-            first = json.loads(draft_path.read_text(encoding="utf-8"))
-            self.assertEqual(len(first["tracks"]), 2)
-            self.assertEqual(len(first["materials"]["texts"]), 2)
-            # Re-inject should replace cleanly without duplicating
-            jianying_tracks.inject_into_draft(draft_path, plan)
-            second = json.loads(draft_path.read_text(encoding="utf-8"))
-            self.assertEqual(len(second["tracks"]), 2)
-            self.assertEqual(len(second["materials"]["texts"]), 2)
-
-            # Encrypted draft guard
-            enc_path = Path(folder) / "encrypted.json"
-            enc_path.write_bytes(b"8ENCRYPTED_BINARY")
-            with self.assertRaisesRegex(ValueError, "已加密"):
-                jianying_tracks.inject_into_draft(enc_path, plan)
 
     def test_v3_multidirectional_beats_plan_validation(self):
         example_path = Path(__file__).resolve().parents[1] / "examples" / "lidanzhu_v3_multidir.json"

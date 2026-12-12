@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -468,6 +469,12 @@ def _append_overlay_track(
     if layer is None:
         layer = max((segment.get("render_index", 0) for track in tracks if track.get("type") == "video"
                      for segment in track["segments"]), default=0) + 1
+    for track in tracks:
+        if (track.get("type") == "video" and track.get("draft_compose_source") == "overlay"
+                and track.get("name") == track_name and (render_index is None or any(
+                    isinstance(segment, dict) and segment.get("render_index") == layer
+                    for segment in track.get("segments", [])))):
+            raise ValueError(f"工具轨已存在：{track_name}（层序 {layer}），请从口播母稿重建")
     for media, start, duration, label in entries:
         mid, sid = uuid.uuid4().hex.upper(), uuid.uuid4().hex.upper()
         sp = _new_speed_material(1.0)
@@ -660,7 +667,7 @@ def _recolor_highlight_styles(styles: list) -> tuple[list, bool]:
     return updated, changed
 
 
-def _clean_subtitles(draft: dict, *, font_path: str | None = None, apply_shadow: bool = False) -> dict:
+def _clean_subtitles(draft: dict, *, font_path: str | None = None, apply_shadow: bool = False, colors=None) -> dict:
     stats = {"cleaned_texts": 0, "removed_commas": 0, "recolored_highlights": 0}
     if font_path or apply_shadow:
         stats["styled_texts"] = 0
@@ -707,6 +714,18 @@ def _clean_subtitles(draft: dict, *, font_path: str | None = None, apply_shadow:
                 mapped, recolored = _recolor_highlight_styles(mapped)
             if isinstance(mapped, list) and (font_path or apply_shadow):
                 mapped, styled = _apply_subtitle_style(mapped, font_path=font_path, apply_shadow=apply_shadow)
+            if colors and isinstance(mapped, list) and row.get("id") not in highlight_ids:
+                mapped = deepcopy(mapped)
+                for style in mapped:
+                    if not isinstance(style, dict):
+                        continue
+                    solid = style.get("fill", {}).get("content", {}).get("solid")
+                    if isinstance(solid, dict):
+                        solid["color"] = [v / 255 for v in bytes.fromhex(colors["color"][1:])]
+                    for shadow in style.get("shadows", []):
+                        if isinstance(shadow, dict):
+                            shadow["color"] = [v / 255 for v in bytes.fromhex(colors["shadow_color"][1:])]
+                styled = styled or mapped != styles
             if cleaned == text and mapped == styles and not recolored and not styled:
                 continue
             payload["text"] = cleaned
@@ -987,16 +1006,100 @@ def _ledger_ref(path: str, batch_dir: Path) -> str:
     return os.path.relpath(p, batch_dir) if p.is_relative_to(batch_dir) else str(p)
 
 
+def _file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _review_media(draft: Path, batch_dir: Path) -> list[dict]:
+    content = assert_unencrypted_draft(draft)
+    media = {}
+    materials = content.get("materials", {})
+    for kind in ("videos", "audios"):
+        for item in materials.get(kind, []):
+            value = _material_path(item)
+            resolved = _resolve_material(value, draft.parent).resolve()
+            if resolved not in media:
+                media[resolved] = {"path": _ledger_ref(str(resolved), batch_dir),
+                                   "sha256": _file_digest(resolved)}
+    return sorted(media.values(), key=lambda row: row["path"])
+
+
+def _review_semantics(plan: str, receipt: str, cut_id: str, batch_dir: Path, episode: str) -> dict:
+    try:
+        from .verify_cut_semantics import check_receipt
+    except ImportError:
+        from verify_cut_semantics import check_receipt
+    plan_path = _resolve_material(plan, batch_dir).expanduser().resolve()
+    receipt_path = _resolve_material(receipt, batch_dir).expanduser().resolve()
+    if not check_receipt(plan_path, receipt_path):
+        raise ValueError("语义计划或回执未通过当前证据核验，不能登记验收")
+    records = json.loads(receipt_path.read_text(encoding="utf-8-sig"))["cuts"]
+    matches = [record for record in records if record.get("cut_id") is not None
+               and str(record["cut_id"]) == cut_id]
+    if len(matches) != 1:
+        raise ValueError("--cut-id 必须唯一匹配当前计划与回执中的本期 cut_id")
+    record = matches[0]
+    cut = json.loads(plan_path.read_text(encoding="utf-8-sig"))["cuts"][record["cut_index"]]
+    if str(cut.get("episode", cut_id)) != episode:
+        raise ValueError("本期 cut_id 与 episode 不符，异名时请在计划的 cut 内显式绑定 episode")
+    evidence = []
+    for role in ("primary", "secondary", "captions"):
+        value = record.get(f"{role}_path")
+        if value is not None:
+            evidence.append({"path": _ledger_ref(value, batch_dir),
+                             "sha256": record[f"{role}_sha256"]})
+    return {"plan": _ledger_ref(str(plan_path), batch_dir),
+            "plan_sha256": _file_digest(plan_path),
+            "receipt": _ledger_ref(str(receipt_path), batch_dir),
+            "receipt_sha256": _file_digest(receipt_path),
+            "cut_id": record["cut_id"], "cut_index": record["cut_index"],
+            "evidence": evidence}
+
+
+@contextmanager
+def exclusive_file(path, message):
+    with path.open("a+b") as lock:
+        lock.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError(message) from exc
+        yield
+
+
 def update_ledger(batch_dir: str | Path, subject: str, episode: str, dst: str,
                   sets: list[str] | None = None, shots: list[str] | None = None,
-                  reviewer: str | None = None) -> dict:
+                  reviewer: str | None = None, plan: str | None = None,
+                  receipt: str | None = None, cut_id: str | None = None,
+                  replace_packaging: bool = False, *, before_commit=None) -> dict:
+    batch_dir = Path(batch_dir).resolve()
+    with exclusive_file(batch_dir / ".ledger.writer", "本批次正在登记，请稍后重试"):
+        return _update_ledger(batch_dir, subject, episode, dst, sets, shots, reviewer, plan,
+                              receipt, cut_id, replace_packaging, before_commit=before_commit)
+
+
+def _update_ledger(batch_dir: str | Path, subject: str, episode: str, dst: str,
+                  sets: list[str] | None = None, shots: list[str] | None = None,
+                  reviewer: str | None = None, plan: str | None = None,
+                  receipt: str | None = None, cut_id: str | None = None,
+                  replace_packaging: bool = False, *, before_commit=None) -> dict:
     batch_dir = Path(batch_dir).resolve()
     if not all(x.strip() for x in (subject, episode, dst)):
         raise ValueError("subject、episode、dst 均不能为空")
     if Path(dst).suffix.lower() not in {".mov", ".mp4"} or not (batch_dir / dst).is_file() or Path(dst).name != dst:
         raise ValueError("dst 必须是批次目录中的实际视频文件名")
     path = batch_dir / "交付清单.json"
-    data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {"version": 1, "batch": batch_dir.name, "episodes": []}
+    original = path.read_bytes() if path.exists() else None
+    data = json.loads(original.decode("utf-8-sig")) if original is not None else {"version": 1, "batch": batch_dir.name, "episodes": []}
     if data.get("version") != 1 or data.get("batch") != batch_dir.name or not isinstance(data.get("episodes"), list):
         raise ValueError("清单格式或批次不符")
     rows = data["episodes"]
@@ -1020,6 +1123,9 @@ def update_ledger(batch_dir: str | Path, subject: str, episode: str, dst: str,
     files = row.setdefault("files", {})
     if not isinstance(files, dict) or not isinstance(files.get("shots", []), list):
         raise ValueError("清单 files 或 shots 格式错误")
+    if replace_packaging:
+        for key in ("hl", "sfx", "overlay", "shots"):
+            files.pop(key, None)
     old_draft = files.get("draft")
     for setting in sets or []:
         key, sep, value = setting.partition("=")
@@ -1036,22 +1142,33 @@ def update_ledger(batch_dir: str | Path, subject: str, episode: str, dst: str,
             ref = _ledger_ref(shot, batch_dir)
             if ref not in current:
                 current.append(ref)
-    if files.get("draft") != old_draft:
-        row.pop("review", None)
+    if (files.get("draft") != old_draft or reviewer is not None) and "review" in row:
+        row.setdefault("review_history", []).append({"draft": old_draft, "review": row.pop("review")})
     if reviewer is not None:
         if not reviewer.strip() or not files.get("draft"):
             raise ValueError("验收需提供 reviewer 和 files.draft")
+        if not all((plan, receipt, cut_id)):
+            raise ValueError("验收需同时提供 --plan、--receipt 和 --cut-id")
         draft = (batch_dir / files["draft"]).resolve()
         result = verify_draft(draft)
         if not result["ok"] or draft.name != "draft_content.json":
             raise ValueError("最终草稿校验失败，不能登记验收")
-        row["review"] = {"reviewer": reviewer.strip(), "sha256": result["sha256"]}
+        semantics = _review_semantics(plan, receipt, cut_id, batch_dir, episode)
+        row["review"] = {"reviewer": reviewer.strip(), "sha256": result["sha256"],
+                         "subject": subject, "episode": episode, "dst": dst,
+                         "semantic": semantics, "media": _review_media(draft, batch_dir)}
+    elif any((plan, receipt, cut_id)):
+        raise ValueError("--plan、--receipt、--cut-id 仅用于 --reviewer 验收")
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=batch_dir, delete=False) as stream:
         tmp = Path(stream.name)
         try:
             json.dump(data, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
             stream.close()
+            if before_commit:
+                before_commit()
+            if (path.read_bytes() if path.exists() else None) != original:
+                raise ValueError("登记期间清单已变更，请核对后重试")
             tmp.replace(path)
         finally:
             tmp.unlink(missing_ok=True)
@@ -1116,7 +1233,11 @@ def main(argv: list[str] | None = None) -> int:
         led.add_argument("--" + flag, required=True)
     led.add_argument("--set", nargs="+", action="append", default=[])
     led.add_argument("--add-shot", nargs="+", action="extend", default=[])
+    led.add_argument("--replace-packaging", action="store_true", help="按本次完整包装结果刷新 hl/sfx/overlay/shots")
     led.add_argument("--reviewer")
+    led.add_argument("--plan", help="本期或多期粗剪语义计划 JSON")
+    led.add_argument("--receipt", help="通过的 schema_version=2 回执")
+    led.add_argument("--cut-id", help="本期在计划与回执中的 id/cut_id")
     args = parser.parse_args(argv)
     try:
         if args.command == "verify-draft":
@@ -1143,7 +1264,8 @@ def main(argv: list[str] | None = None) -> int:
                                 subtitle_shadow=args.subtitle_style, copy_workers=args.copy_workers)
         else:
             result = update_ledger(args.batch_dir, args.subject, args.episode, args.dst,
-                                   [item for group in args.set for item in group], args.add_shot, args.reviewer)
+                                   [item for group in args.set for item in group], args.add_shot,
+                                   args.reviewer, args.plan, args.receipt, args.cut_id, args.replace_packaging)
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except (OSError, ValueError, KeyError, TypeError, OverflowError, RuntimeError, subprocess.SubprocessError) as exc:

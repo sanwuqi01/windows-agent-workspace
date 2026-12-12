@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from PIL import Image
+from PIL import Image, __version__, features
 
 from namebar import (
     DEFAULT_PRESET, load_styles, prepare_layout, render_image, resolve_font,
@@ -61,15 +61,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list-styles", help=f"列出内置风格（默认 {DEFAULT_PRESET}）")
-    for command in ("check", "render", "preview"):
+    for command in ("check", "render", "preview", "dependencies"):
         sub = commands.add_parser(command)
-        sub.add_argument("--spec", type=_path, help="医生信息 JSON，或使用下面的文本参数")
-        for field in ("name", "org", "title", "preset", "order"):
-            sub.add_argument("--" + field)
+        if command != "dependencies":
+            sub.add_argument("--spec", type=_path, help="医生信息 JSON，或使用下面的文本参数")
+            for field in ("name", "org", "title", "preset", "order"):
+                sub.add_argument("--" + field)
         sub.add_argument("--style-file", type=_path)
         sub.add_argument("--font-heavy", type=_path)
         sub.add_argument("--font-regular", type=_path)
-        if command != "check":
+        if command in ("render", "preview"):
             sub.add_argument("--out", "--output", required=True, type=_path)
             sub.add_argument("--2x", dest="double", action="store_true")
         if command == "render":
@@ -93,12 +94,17 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "inject":
             result = _inject(args)
         else:
-            spec = validate_spec(_spec_value(args))
+            spec = validate_spec(json.load(sys.stdin) if args.command == "dependencies" else _spec_value(args))
             style = select_style(spec.preset, args.style_file)
-            heavy = resolve_font("heavy", args.font_heavy)
+            heavy = resolve_font(style["name"].get("font", "heavy"), args.font_heavy)
             regular = resolve_font("regular", args.font_regular)
             result = {"preset": style["id"], "order": spec.order}
-            if args.command == "check":
+            if args.command == "dependencies":
+                result = {"files": {"font_heavy": str(heavy), "font_regular": str(regular)},
+                          "settings": {"style": style, "pillow": __version__,
+                                       "freetype": features.version("freetype2"), "raqm": features.version("raqm"),
+                                       "zlib": features.version("zlib"), "python": sys.version}}
+            elif args.command == "check":
                 name, details = prepare_layout(spec, style, heavy, regular)
                 result.update(name_size=name.size, details_size=details.size,
                               font_heavy=str(heavy), font_regular=str(regular))

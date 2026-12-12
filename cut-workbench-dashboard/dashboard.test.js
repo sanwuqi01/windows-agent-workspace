@@ -38,7 +38,7 @@ test('前六项齐全仍需真实草稿，生成和人工验收分开',t=>{
   for (const text of ['','{','{"tracks":[]}']) { a.write('draft_content.json',text); assert.equal(a.ep().generated,false); }
   a.write('draft_content.json',draft); assert.equal(a.ep().generated,true); assert.equal(a.ep().reviewed,false);
   a.row.review={reviewer:'验收员',sha256:createHash('sha256').update(draft).digest('hex')}; a.save();
-  assert.equal(a.ep().reviewed,true);
+  assert.equal(a.ep().reviewed,false); assert.equal(a.ep().delivery,'历史签验·待核验');
   a.write('draft_content.json',draft+' '); assert.equal(a.ep().reviewed,false);
 });
 
@@ -62,12 +62,12 @@ test('草稿摘要跨请求命中，mtime 单独变化时立即重读', t => {
     if (file === a.draftPath) reads++;
     return readFile(file, ...options);
   });
-  assert.equal(a.ep().reviewed, true);
-  assert.equal(a.ep().reviewed, true);
+  assert.equal(a.ep().generated, true);
+  assert.equal(a.ep().generated, true);
   assert.equal(reads, 1);
   const {mtimeMs} = fs.statSync(a.draftPath);
   fs.utimesSync(a.draftPath, new Date(mtimeMs), new Date(mtimeMs + 2000));
-  assert.equal(a.ep().reviewed, true);
+  assert.equal(a.ep().generated, true);
   assert.equal(reads, 2);
 });
 
@@ -81,20 +81,61 @@ test('等长修改立即使旧验收失效，替换文件即使保留 mtime 也�
   a.write('draft_content.json', original);
   const fixedTime = new Date('2026-01-01T00:00:00Z');
   fs.utimesSync(a.draftPath, fixedTime, fixedTime);
-  assert.equal(a.ep().reviewed, true);
+  assert.equal(a.ep().generated, true);
 
   a.write('draft_content.json', changed);
   assert.equal(a.ep().reviewed, false);
   a.row.review.sha256 = createHash('sha256').update(changed).digest('hex');
   a.save();
   fs.utimesSync(a.draftPath, fixedTime, fixedTime);
-  assert.equal(a.ep().reviewed, true);
+  assert.equal(a.ep().generated, true);
   a.write('replacement.json', original);
   const replacement = path.join(path.dirname(a.draftPath), 'replacement.json');
   fs.utimesSync(replacement, fixedTime, fixedTime);
   fs.renameSync(replacement, a.draftPath);
   assert.equal(fs.statSync(a.draftPath).mtimeMs, fixedTime.getTime());
   assert.equal(a.ep().reviewed, false);
+});
+
+test('当前验收区分素材缺失、同名换件和语义证据变化，保留签验历史', t => {
+  const a = setup(t)('A', '甲');
+  const sha = value => createHash('sha256').update(value).digest('hex');
+  a.write('draft_content.json', draft);
+  for (const [name, value] of [['media.wav','original'], ['plan.json','plan'],
+      ['receipt.json','receipt'], ['asr.txt','asr']]) a.write(name, value);
+  a.row.review = {reviewer:'验收员', sha256:sha(draft), subject:'甲', episode:'01', dst:a.row.dst,
+    media:[{path:'media.wav', sha256:sha('original')}],
+    semantic:{plan:'plan.json', plan_sha256:sha('plan'), receipt:'receipt.json',
+      receipt_sha256:sha('receipt'), cut_id:'01', cut_index:0,
+      evidence:[{path:'asr.txt',sha256:sha('asr')}]}};
+  a.save();
+  assert.equal(a.ep().reviewed, true);
+  const readSync = fs.readSync;
+  let mediaReads = 0;
+  const readMock = t.mock.method(fs, 'readSync', (...args) => { mediaReads++; return readSync(...args); });
+  assert.equal(a.ep().reviewed, true);
+  assert.equal(mediaReads, 0);
+  readMock.mock.restore();
+  a.write('media.wav','replaced');
+  assert.equal(a.ep().reviewed, false);
+  assert.equal(a.ep().delivery, '素材已变化');
+  assert.match(a.ep().deliveryDetail.path, /media\.wav$/);
+  assert.equal(a.ep().reviewHistory, true);
+  a.write('media.wav','original');
+  assert.equal(a.ep().reviewed, true);
+  const existing = path.join(path.dirname(a.draftPath),'media.wav');
+  const replacement = path.join(path.dirname(a.draftPath),'replacement.wav');
+  a.write('replacement.wav','swapped!');
+  const {mtime} = fs.statSync(existing);
+  fs.utimesSync(replacement, mtime, mtime);
+  fs.renameSync(replacement, existing);
+  assert.equal(a.ep().delivery, '素材已变化');
+  a.write('media.wav','original');
+  fs.unlinkSync(path.join(path.dirname(a.draftPath),'media.wav'));
+  assert.equal(a.ep().delivery, '素材缺失');
+  a.write('media.wav','original');
+  a.write('asr.txt','changed');
+  assert.equal(a.ep().delivery, '语义证据待核验');
 });
 
 test('写入中的无效 JSON 不会跨请求缓存 null', t => {

@@ -323,6 +323,18 @@ def _inject_namebar_data(draft: dict, placements: list[Placement], target: Path,
     return result, bool(placements or removed)
 
 
+def apply_namebar(draft: dict, manifest_path: Path, target: Path) -> tuple[dict, dict]:
+    """Apply to an in-memory draft. The caller publishes both outputs."""
+    assert_input_file(manifest_path)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"), parse_float=Decimal)
+    placements = _placements(manifest, manifest_path.parent)
+    result, _ = _inject_namebar_data(draft, placements, target)
+    return result, {"ranges": [
+        {"start_s": p.start / US_PER_SECOND, "end_s": p.end / US_PER_SECOND, "label": "namebar"}
+        for p in placements
+    ]}
+
+
 def inject_namebar_track(draft_path: Path, manifest: dict, *,
                          manifest_base: Path | None = None, output_path: Path | None = None,
                          avoid_path: Path | None = None, manifest_path: Path | None = None) -> dict:

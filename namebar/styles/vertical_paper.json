@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "vertical_paper",
+  "label": "V2 暖笺 · 宋体竖排",
+  "layout": "vertical",
+  "card": {"box": [69, 524, 244, 460], "radius": 5, "fill": "#FFFAF1", "border": "#CAA873", "border_width": 2, "border_inset": 12, "shadow": 7},
+  "logo": {"center": [191, 593], "diameter": 54, "rings": false},
+  "name": {"box": [197, 648, 90, 296], "size": 82, "font": "serif", "min_size": 56, "four_char_size": 66, "tracking": 22, "min_tracking": 10, "color": "#362F29"},
+  "details": {"box": [99, 638, 92, 314], "columns": 2, "size": 34, "min_size": 24, "tracking": 10, "min_tracking": 2, "color": "#503A28", "title_tint": 15},
+  "accent": {"box": [109, 592, 39, 2], "second_box": [234, 592, 39, 2], "color": "#BD8D4D"}
+}

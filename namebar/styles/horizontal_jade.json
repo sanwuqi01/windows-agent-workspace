@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "horizontal_jade",
+  "label": "H1 松青 · 横排双栏",
+  "layout": "horizontal",
+  "card": {"box": [66, 1248, 688, 154], "radius": 13, "fill": "#F6FCFC", "border_width": 0, "shadow": 8},
+  "split": {"width": 366, "fill": "#005C61", "rule_width": 1, "rule_color": "#005C61"},
+  "logo": {"center": [132, 1325], "diameter": 74, "rings": false},
+  "name": {"box": [179, 1274, 242, 102], "size": 72, "min_size": 56, "color": "white", "align": "center"},
+  "details": {"box": [450, 1274, 290, 48], "second_box": [450, 1326, 290, 48], "align": "center", "size": 36, "min_size": 24, "color": "#244655", "title_tint": 50},
+  "accent": {"box": [431, 1283, 4, 84], "color": "#38C8B0"}
+}

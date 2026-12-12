@@ -126,8 +126,8 @@
 
 ### Wave 3：架构级 50×–1000× 跃迁（Codex 长期目标）
 
-1. **`kinetic-typography` 原生矢量渲染器 / Route A 优先**：
-   - 方案 A（**1000×+**）：凡不需要特殊 CSS blur 滤镜的常规重点词，优先走已有的 `kinetic-typography/jianying_tracks.py`（剪映原生文字轨 + 关键帧，耗时 <50ms，零视频编码）。
+1. **`kinetic-typography` 原生矢量渲染器**：
+   - ~~方案 A（`kinetic-typography/jianying_tracks.py`）~~：已在 §4.2 否决并移除（仅支持旧版 v2 `shots[]`，不兼容 v3 动效与 `kinetic_manifest.json`）。
    - 方案 B（**50×–150×**）：用 Python Pillow/Skia（`skia-python`）或 Node `@napi-rs/canvas` 直接在内存光栅化 4 种固定版式并 `rawvideo rgba` 管道直喂 FFmpeg，彻底摆脱 Headless Chrome + 磁盘 PNG（120s → **0.8–2s**）。
 2. **`chapter-progress-bar` VFR 静帧段拼接（30×–50×）**：
    - 直接用 Pillow 只渲染 ~1040 个唯一状态帧并配合 FFmpeg `concat` demuxer 精确指定每帧 `duration`，彻底跳过 ~4360 帧的 `rawvideo` 管道传输与编码，3 分钟进度条压到 **<0.5s**。

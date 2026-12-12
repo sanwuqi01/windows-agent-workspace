@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "vertical_jade",
+  "label": "V1 松青 · 竖排错层",
+  "layout": "vertical",
+  "card": {"box": [68, 551, 244, 416], "radius": 13, "fill": "#F5FBFA", "border_width": 0, "shadow": 8},
+  "split": {"width": 111, "fill": "#005C61", "rule_width": 1, "rule_color": "#005C61", "inset_y": 27},
+  "logo": {"center": [124, 609], "diameter": 58, "rings": false},
+  "name": {"box": [79, 652, 90, 264], "size": 84, "min_size": 56, "four_char_size": 60, "tracking": 24, "min_tracking": 8, "color": "white"},
+  "details": {"box": [194, 598, 100, 322], "columns": 2, "size": 36, "min_size": 24, "tracking": 10, "min_tracking": 2, "color": "#244655", "title_tint": 50},
+  "accent": {"box": [102, 942, 44, 3], "color": "#50CFC0"}
+}

@@ -83,7 +83,11 @@ window.__ModuleLoader__.load({
         }, ...ep.steps.map((s) => h(StepChip, { key: s.key, step: s }))),
         h('div', {
           style: { marginTop: '8px', fontSize: '11px', color: T.label2 },
-        }, ep.note || `空镜 ${ep.shots} 段${ep.cover ? ' · 封面已出' : ' · 无封面'}`),
+        }, ep.deliveryDetail
+          ? `${ep.delivery}：${ep.deliveryDetail.path || ep.deliveryDetail.reason}`
+          : ep.reviewHistory && !ep.reviewed
+            ? `${ep.delivery}（保留历史签验）`
+            : ep.note || `空镜 ${ep.shots} 段${ep.cover ? ' · 封面已出' : ' · 无封面'}`),
       );
     }
 

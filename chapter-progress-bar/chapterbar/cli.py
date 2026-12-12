@@ -310,6 +310,19 @@ def cmd_demo(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------
+def cmd_dependencies(args: argparse.Namespace) -> int:
+    from PIL import __version__, features
+
+    style = load_style(args.style)
+    print(json.dumps({
+        "files": {"font": style.font_path, "ffmpeg": mp4.ffmpeg_bin(), "ffprobe": mp4.ffprobe_bin()},
+        "settings": {"x264_preset": mp4.default_preset(), "pillow": __version__,
+                     "freetype": features.version("freetype2"), "raqm": features.version("raqm"),
+                     "python": sys.version},
+    }))
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="chapter_bar.py",
@@ -346,6 +359,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--preview-at", help="渲染同时导出这些时刻的 PNG，如 0,4,9,16")
     p.add_argument("--preview-dir")
     p.set_defaults(func=cmd_render)
+
+    p = sub.add_parser("dependencies")
+    p.add_argument("--style", required=True)
+    p.set_defaults(func=cmd_dependencies)
 
     p = sub.add_parser("preview", help="指定时刻导出 PNG")
     p.add_argument("--chapters", required=True)

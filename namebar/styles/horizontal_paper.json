@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "horizontal_paper",
+  "label": "H2 暖笺 · 宋体横排",
+  "layout": "horizontal",
+  "card": {"box": [66, 1250, 630, 190], "radius": 5, "fill": "#FFFAF1", "border_width": 0, "shadow": 7},
+  "logo": {"center": [118, 1298], "diameter": 49, "rings": false},
+  "name": {"box": [98, 1333, 246, 98], "size": 76, "min_size": 54, "color": "#362F29", "font": "serif", "align": "center"},
+  "details": {"box": [161, 1271, 496, 54], "second_box": [381, 1354, 294, 58], "size": 38, "min_size": 24, "color": "#604B38", "leader": true},
+  "accent": {"box": [66, 1253, 6, 184], "second_box": [358, 1357, 2, 50], "color": "#BD8D4D"}
+}

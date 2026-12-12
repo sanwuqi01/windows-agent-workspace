@@ -11,6 +11,7 @@
  *   node render_kinetic.mjs <plan.json> <output_dir> [--per-beat] [--preview] [--black-mp4] [--prores-mov]
  */
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,11 +23,13 @@ const WIDTH = 1080;
 const HEIGHT = 1920;
 
 const args = process.argv.slice(2);
+const dependenciesOnly = args.length === 1 && args[0] === '--dependencies';
 let wantPreview = false;
 let perBeat = false;
 let blackMp4Mode = false;
 let wantProresMov = false;
 let requestedWorkers = null;
+let beatCachePath = null;
 const positional = [];
 
 for (let i = 0; i < args.length; i++) {
@@ -35,6 +38,13 @@ for (let i = 0; i < args.length; i++) {
   else if (arg === '--per-beat') perBeat = true;
   else if (arg === '--black-mp4') blackMp4Mode = true;
   else if (arg === '--prores-mov') wantProresMov = true;
+  else if (arg === '--beat-cache') {
+    beatCachePath = args[++i];
+    if (!beatCachePath || beatCachePath.startsWith('--')) {
+      console.error('--beat-cache requires a cache index path');
+      process.exit(1);
+    }
+  }
   else if (arg === '--workers') {
     const val = args[++i];
     if (!val || !/^\d+$/.test(val) || Number(val) < 1) {
@@ -58,7 +68,7 @@ const proresMovMode = !blackMp4Mode && wantProresMov;
 const alphaMovMode = !blackMp4Mode;
 const [planPath, outDir] = positional;
 
-if (!planPath || !outDir) {
+if (!dependenciesOnly && (!planPath || !outDir)) {
   console.error('Usage: node render_kinetic.mjs <plan.json> <output_dir> [--per-beat] [--workers N] [--preview] [--black-mp4] [--prores-mov]');
   process.exit(1);
 }
@@ -101,14 +111,6 @@ function findFfmpegBinary() {
 
 const FFMPEG_BIN = findFfmpegBinary();
 
-const plan = JSON.parse(fs.readFileSync(planPath, 'utf8').replace(/^\uFEFF/, ''));
-const FPS = Number(plan.fps || 30);
-const ACCENT = String(plan.accent_color || '#FFF589');
-// Pace multiplier: default 1.0 = editorial_slow (0.85s-1.18s entrance); >1 even slower
-const PACE = Number(plan.pace_multiplier || 1.0);
-const resolvedOut = path.resolve(outDir);
-fs.mkdirSync(resolvedOut, { recursive: true });
-
 const winFontsDir = 'C:\\Users\\Administrator\\AppData\\Local\\Microsoft\\Windows\\Fonts';
 const fontHeavy = findFirst([
   process.env.KINETIC_FONT_HEAVY,
@@ -130,6 +132,26 @@ const fontLight = findFirst([
 if (!fontHeavy) {
   throw new Error('未找到思源宋体字体文件，请通过 KINETIC_FONT_HEAVY 指定或安装思源宋体 Bold/Heavy');
 }
+
+if (dependenciesOnly) {
+  console.log(JSON.stringify({
+    files: { browser: findBrowserBinary(), ffmpeg: FFMPEG_BIN, font_heavy: fontHeavy, font_light: fontLight },
+    settings: { node: process.version },
+  }));
+  process.exit(0);
+}
+
+const plan = JSON.parse(fs.readFileSync(planPath, 'utf8').replace(/^\uFEFF/, ''));
+const beatCache = beatCachePath ? JSON.parse(fs.readFileSync(beatCachePath, 'utf8')) : null;
+if (beatCachePath && (!perBeat || !beatCache || !/^[a-f0-9]{64}$/.test(beatCache.scope) || !beatCache.entries)) {
+  throw new Error('--beat-cache requires --per-beat and a valid cache index');
+}
+const FPS = Number(plan.fps || 30);
+const ACCENT = String(plan.accent_color || '#FFF589');
+// Pace multiplier: default 1.0 = editorial_slow (0.85s-1.18s entrance); >1 even slower
+const PACE = Number(plan.pace_multiplier || 1.0);
+const resolvedOut = path.resolve(outDir);
+fs.mkdirSync(resolvedOut, { recursive: true });
 
 const fontHeavyUrl = pathToFileURL(fontHeavy).href;
 const fontLightUrl = pathToFileURL(fontLight).href;
@@ -753,6 +775,38 @@ async function withBrowserWorker(workerIdx, batch, fn) {
   }
 }
 
+function beatCacheKey(beat) {
+  // Include the effective choreography, which can change when same-layout beats move in the plan.
+  // The local video begins at zero. Global timeline starts and subtitle references are manifest metadata.
+  const inputs = [beatCache.scope, beat.id, beat.layout, beat.duration_s, beat._schedule,
+    buildBeatMarkup(beat, 0), WIDTH, HEIGHT, FPS, ACCENT, PACE, alphaMovMode, proresMovMode, wantPreview];
+  return createHash('sha256').update(JSON.stringify(inputs)).digest('hex');
+}
+
+async function useCachedBeat(cached, clipPath, previewPath) {
+  if (!cached) return false;
+  const artifacts = [[cached.clip, clipPath]];
+  if (previewPath) artifacts.push([cached.preview, previewPath]);
+  const copies = [];
+  try {
+    for (const [asset, target] of artifacts) {
+      if (!asset || !path.isAbsolute(asset.path) || !/^[a-f0-9]{64}$/.test(asset.sha256)) {
+        throw new Error('Invalid beat cache evidence');
+      }
+      await fs.promises.copyFile(asset.path, target, fs.constants.COPYFILE_EXCL);
+      copies.push(target);
+      const hash = createHash('sha256');
+      for await (const chunk of fs.createReadStream(target)) hash.update(chunk);
+      if (hash.digest('hex') !== asset.sha256) throw new Error('Beat cache media digest mismatch');
+    }
+    return true;
+  } catch (error) {
+    for (const copied of copies) await fs.promises.rm(copied, { force: true });
+    console.warn(`KINETIC_BEAT_CACHE_MISS ${path.basename(clipPath)}: ${error.message}`);
+    return false;
+  }
+}
+
 async function main() {
   const layoutCounts = {};
   const enrichedBeats = plan.beats.map((beat, idx) => {
@@ -770,56 +824,66 @@ async function main() {
   const batch = new AbortController();
   if (perBeat) {
     const outputKeys = new Set();
-    const clipPaths = enrichedBeats.map(beat => {
+    const beatIds = new Set();
+    const jobs = [];
+    const sfxEvents = [];
+    const clips = enrichedBeats.map(beat => {
+      if (typeof beat.id !== 'string' || !beat.id.trim() || /[<>:"/\\|?*\u0000-\u001f]/u.test(beat.id)) {
+        throw new Error(`Invalid beat id: ${JSON.stringify(beat.id)}`);
+      }
       const clipPath = path.join(resolvedOut, `${beat.id}_${beat.layout}${ext}`);
       const key = ['win32', 'darwin'].includes(process.platform) ? clipPath.normalize('NFC').toLowerCase() : clipPath;
       if (outputKeys.has(key)) throw new Error(`Duplicate beat output path: ${clipPath}`);
       outputKeys.add(key);
-      return clipPath;
+      if (beatIds.has(beat.id)) throw new Error(`Duplicate beat id: ${beat.id}`);
+      beatIds.add(beat.id);
+
+      const previewPath = wantPreview ? clipPath.slice(0, -ext.length) + '_kf.png' : null;
+      const segAnims = {};
+      for (const seg of beat._schedule) {
+        segAnims[seg.key] = { anim: seg.anim, delay_s: seg.delay, enter_dur_s: seg.enter_dur };
+        if (seg.sfx) {
+          sfxEvents.push({
+            beat_id: beat.id,
+            segment: seg.key,
+            anim: seg.anim,
+            sfx_category: ANIM_TO_SFX[seg.anim] || 'paper_reveal',
+            time_s: Number((Number(beat.start_s) + seg.delay).toFixed(3)),
+          });
+        }
+      }
+      return {
+        id: beat.id,
+        layout: beat.layout,
+        path: clipPath,
+        start_s: beat.start_s,
+        duration_s: beat.duration_s,
+        subtitle_ref: beat.subtitle_ref || '',
+        keyframe_png: previewPath,
+        segment_animations: segAnims,
+        ...(beatCache ? { cache_key: beatCacheKey(beat) } : {}),
+      };
     });
+    for (const [idx, clip] of clips.entries()) {
+      if (beatCache) {
+        clip.cache_hit = await useCachedBeat(beatCache.entries[clip.cache_key], clip.path, clip.keyframe_png);
+        if (clip.cache_hit) continue;
+      }
+      jobs.push({ beat: enrichedBeats[idx], clip });
+    }
     const defaultWorkers = Math.min(2, os.cpus().length);
-    const workerCount = Math.min(enrichedBeats.length, requestedWorkers ?? defaultWorkers);
+    const workerCount = Math.min(jobs.length, requestedWorkers ?? defaultWorkers);
     let nextIdx = 0;
-    const clipSlots = new Array(enrichedBeats.length);
-    const sfxSlots = new Array(enrichedBeats.length);
 
     await Promise.allSettled(
       Array.from({ length: workerCount }, (_, workerIdx) =>
         withBrowserWorker(workerIdx, batch, async (cdp, signal) => {
           while (!signal.aborted) {
             const idx = nextIdx++;
-            if (idx >= enrichedBeats.length) break;
-            const beat = enrichedBeats[idx];
+            if (idx >= jobs.length) break;
+            const { beat, clip } = jobs[idx];
             const localBeat = { ...beat, start_s: 0.0 };
-            const clipPath = clipPaths[idx];
-            const kfPath = wantPreview ? clipPath.slice(0, -ext.length) + '_kf.png' : null;
-            await renderClip(cdp, signal, [localBeat], beat.duration_s, clipPath, kfPath);
-
-            const segAnims = {};
-            const beatSfx = [];
-            for (const seg of beat._schedule) {
-              segAnims[seg.key] = { anim: seg.anim, delay_s: seg.delay, enter_dur_s: seg.enter_dur };
-              if (seg.sfx) {
-                beatSfx.push({
-                  beat_id: beat.id,
-                  segment: seg.key,
-                  anim: seg.anim,
-                  sfx_category: ANIM_TO_SFX[seg.anim] || 'paper_reveal',
-                  time_s: Number((beat.start_s + seg.delay).toFixed(3)),
-                });
-              }
-            }
-            sfxSlots[idx] = beatSfx;
-            clipSlots[idx] = {
-              id: beat.id,
-              layout: beat.layout,
-              path: clipPath,
-              start_s: beat.start_s,
-              duration_s: beat.duration_s,
-              subtitle_ref: beat.subtitle_ref || '',
-              keyframe_png: kfPath,
-              segment_animations: segAnims,
-            };
+            await renderClip(cdp, signal, [localBeat], beat.duration_s, clip.path, clip.keyframe_png);
           }
         }).catch(error => {
           batch.abort(error);
@@ -829,8 +893,6 @@ async function main() {
     );
     batch.signal.throwIfAborted();
 
-    const clips = clipSlots;
-    const sfxEvents = sfxSlots.flat();
     const manifestPath = path.join(resolvedOut, 'kinetic_manifest.json');
     const manifest = {
       schema_version: 6,

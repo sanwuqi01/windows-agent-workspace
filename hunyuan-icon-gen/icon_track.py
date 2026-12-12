@@ -853,6 +853,35 @@ def _prepare_icon_injection(
     return result, assets, bool(new_segments or removed_managed_tracks)
 
 
+@dataclass
+class IconLayer:
+    """Separate planning from network access and post-publish cache updates."""
+    result: dict
+    assets: list[IconAsset]
+    cache_dir: Path
+    auto_generate: bool
+
+    def publish(self, *, endpoint=None, token=None, config=None, workers=1):
+        if self.assets:
+            http = cache(lambda: load_http_config(endpoint, token, config)) if self.auto_generate else None
+            _publish_icon_assets(self.assets, self.cache_dir, http, workers=workers)
+
+    def sync_cache(self):
+        if self.assets:
+            self.result["shared_cache_warnings"] = _sync_shared_cache(self.assets)
+
+
+def prepare_icons(draft: dict, path: Path, cache_dir: Path, *, shared_cache=None,
+                  auto_generate=False, allow_overlap=False) -> IconLayer:
+    placements = read_plan_json(path)
+    _check_injection_inputs(placements, cache_dir, shared_cache)
+    result, assets, _ = _prepare_icon_injection(
+        draft, placements, cache_dir=cache_dir, shared_cache=shared_cache,
+        can_generate=auto_generate, allow_draft_track_overlap=allow_overlap,
+    )
+    return IconLayer(result, assets, cache_dir, auto_generate)
+
+
 def inject_icon_track(
     draft_content_path: Path,
     placements: dict[str, Any],

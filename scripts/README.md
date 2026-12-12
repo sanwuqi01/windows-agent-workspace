@@ -2,6 +2,8 @@
 
 从仓库根目录运行以下命令。脚本使用 Python 3 标准库，路径示例采用 Windows 写法。
 
+需要安排多个步骤时，先看[生产调度](../docs/PRODUCTION.md)和[模板方案](../docs/PRESETS.md)。以下单项命令可独立使用。
+
 ## 定位与入库
 
 ```bat
@@ -49,6 +51,27 @@ python scripts\verify_cut_semantics.py check-receipt plan.json verify_receipt.js
 
 `check-receipt` 要求版本为 2、`pass` 为 JSON 布尔值 `true`、计划 SHA-256 相符，且 `cuts[]` 非空、期数一致、各期都有主识别路径和哈希。每期须显式记录整数 `cut_index`，值等于该条目从 0 开始的位置。`cut_id` 须显式记录，类型和值都与计划解析出的标识相同，未声明标识时为 `null`。它复核证据归属及计划声明的逐期绑定，再实时读取磁盘上每期的主识别、副识别和字幕证据，重算原始字节的 SHA-256。旧版回执、期号缺失或不符、证据缺失、绑定冲突或哈希变化均返回 1，须重新执行 `verify`。人工复听按工作台要求另行登记。
 
+## Step ⑥ 统一合轨（默认入口）
+
+完整多轨合轨默认使用 `scripts\pipeline_compose.py`，在内存中一次性按层序完成 `AI空镜(10000)` → `章节进度条(11000)` → `医生人名条(11200)` → `混元图标(11500)` → `纯文字排版(12000)` → `音效轨` → `repair-editable` → `clean-subtitles` → 可选 `--pack`，并通过暂存目录校验后原子发布新草稿。单层重跑或排障仍可使用各模块独立 CLI 及下方 `draft_compose.py` 子命令。
+
+```bat
+python scripts\pipeline_compose.py --draft F:\草稿\初剪\draft_content.json --out-dir F:\交付\医生科普01 ^
+  --empty-shots F:\分镜\empty_shots.json ^
+  --chapter-bar F:\分镜\chapter_bar.json ^
+  --namebar-manifest F:\人名条\namebar_manifest.json --namebar-avoid-out F:\人名条\avoid_ranges.json ^
+  --icon-placements F:\图标\icon_placements.json --icon-cache-dir F:\图标\cache --icon-shared-cache F:\图标\shared ^
+  --kinetic-clips F:\文字排版\kinetic_manifest.json ^
+  --kinetic-manifest F:\文字排版\kinetic_manifest.json ^
+  --pack
+```
+
+- **可选叠加层**：`--empty-shots`、`--chapter-bar`、`--kinetic-clips` 均可选；省略或传入空数组 `[]`（`--kinetic-clips` 也支持 `clips: []` 的 `kinetic_manifest.json`）时自动跳过该层，无需占位文件。
+- **直接读取 `kinetic_manifest.json`**：`--kinetic-clips` 除兼容传统 `clips.json` 数组（`start_sec`/`duration_sec`）外，可直接传入 `render_kinetic.mjs` 生成的 `kinetic_manifest.json`（自动转换 `clips[]` 中的 `start_s`/`duration_s`）；需要同步注入音效轨时再配合 `--kinetic-manifest`（可选 `--sfx-root`）。
+- **人名条与图标参数**：`--namebar-manifest` 可配 `--namebar-avoid-out <路径.json>` 导出人名条避让区间供 `hunyuan-icon-gen` 规划使用；图标支持 `--icon-placements`、`--icon-cache-dir`、`--icon-shared-cache`、`--icon-auto-generate`、`--icon-endpoint`、`--icon-token`、`--icon-config`、`--icon-workers`（默认 `4`）与调试项 `--allow-draft-track-overlap`。
+- **字幕样式（与 `pack-draft` 默认一致）**：默认清理字幕逗号并统一思源宋体 Bold 字体与标准投影；可用 `--subtitle-font <路径>`（传空串跳过字体）和 `--no-subtitle-style` 调整或关闭。
+- **打包与进程控制**：`--pack` 将全部引用媒体分类复制到新目录 `Resources/` 并同步 `draft_meta_info.json` 与 `draft_info.json`；可用 `--copy-workers`（默认 `4`，机械硬盘可设为 `1`）控制复制并发，`--skip-process-check` 在外部暂存目录场景跳过剪映进程检查。
+
 ## 草稿校验、回填与登记
 
 ```bat
@@ -74,13 +97,13 @@ python scripts\draft_compose.py ledger --batch-dir F:\工作副本\第七批 --s
 
 其他视频轨只有在全部片段静音，且每段都被层级严格更低的视频轨完整覆盖时，才按叠加轨处理。比较层级时取高层轨的最小值和低层轨的最大值，缺省的 `render_index` 为 0。叠加轨和字幕轨不计入总时长。视频和音频轨均校验素材路径及绑定。
 
-`verify-draft --base-dir` 可指定相对素材路径的基准。退出剪映后执行回填，输出目录须全新。`clips.json` 示例为 `[{"path":"镜01.mp4","start_sec":3.5,"duration_sec":5.0,"label":"镜01"}]`，相对路径以清单所在目录为准。实际播放验收后，将 `--reviewer 姓名` 加到登记命令，脚本核验最终草稿并登记对应文件的 SHA-256。
+`verify-draft --base-dir` 可指定相对素材路径的基准。退出剪映后执行回填，输出目录须全新。`clips.json` 示例为 `[{"path":"镜01.mp4","start_sec":3.5,"duration_sec":5.0,"label":"镜01"}]`，相对路径以清单所在目录为准。实际播放与听审后，按[交付登记](../docs/DELIVERY.md)同时提供 `--reviewer`、`--plan`、`--receipt` 和 `--cut-id`。单项回填时如检测到同名同层的工具轨，请从口播母稿重建。
 
 `overlay` 为新素材和片段写入原生编辑字段。`repair-editable` 补齐已有草稿的缺项，包括本地素材默认 `check_flag=63487`、裁剪、缩放、关键帧和颜色设置。已有自定义值保留，每个视频片段绑定独立的变速素材。`fixed_material_flags` 和 `fixed_segment_fields` 按有补项的素材和片段计数，重复修复时各项修复计数归零。
 
 `clean-subtitles` 逐行移除首尾逗号、顿号、句号和空格，把行中逗号替换为空格并压缩连续空格。剪映字幕 JSON 中的 `styles[].range` 按字符重算，越界端点收回到文本范围内，空区间剔除。返回改动的字幕条数、移除或替换的逗号数和草稿 SHA-256。`repair-editable` 和 `clean-subtitles` 均支持 `--out <路径>`，省略时原子更新原文件。
 
-`pack-draft` 要求源明文草稿通过 `verify-draft`，目标为源目录外尚未创建的目录。它复制轨道引用的视频和音频到 `Resources` 下的口播、AI 空镜、纯文字排版、混元图标、章节进度条、人名条、音效和其他素材目录。多处引用同一源文件时复用一份副本，跨类别引用按目录编号优先。同类同名文件用序号区分。草稿中的素材路径指向目标目录内的绝对路径，因此打包时请指定最终使用位置。源目录中的 `draft_meta_info.json` 按原字节复制。
+`pack-draft` 要求源明文草稿通过 `verify-draft`，目标为源目录外尚未创建的目录。它复制轨道引用的视频和音频到 `Resources` 下的口播、AI 空镜、纯文字排版、混元图标、章节进度条、人名条、音效和其他素材目录。多处引用同一源文件时复用一份副本，跨类别引用按目录编号优先。同类同名文件用序号区分。草稿中的素材路径指向目标目录内的绝对路径，因此打包时请指定最终使用位置。已有的 `draft_meta_info.json` 会同步打包后的资源信息。
 
 打包默认修复编辑字段、清理字幕并同步与 `draft_content.json` 字节一致的 `draft_info.json`。可用 `--no-repair-editable`、`--no-clean-subtitles` 或 `--no-sync-draft-info` 分别关闭。工程校验通过后返回分类文件数 `files_by_category`、素材总字节数 `total_bytes`、字幕和修复统计，以及草稿 SHA-256。
 
@@ -92,3 +115,6 @@ python3 scripts/deploy_to_win11.py --ssh-config ../office-agent-setup/ssh_config
 ```
 
 默认要求 Git 工作区干净。`--allow-dirty` 允许使用已跟踪文件的工作副本，未跟踪文件须先纳入版本管理才会进入发版清单。`--dry-run` 在本地列出文件和目标。正式执行通过 SSH 传输 tar，先将目标上所有待替换文件备份至 `_backup/sync-<UTC时间>-<提交号>/`，再逐文件更新。部署中断时可根据清单与备份核对已更新文件。
+
+
+发布预演中的 `omitted` 列出未跟踪的受管源码，非空时正式发布会停止。`retired_candidates` 只提示可能退役的受管文件，不自动删除生产机文件。首次默认与本地 HEAD 比对。正式发布可用 `--save-manifest <仓库外新文件.json>` 在成功后记录实际文件清单，下次用 `--previous-manifest <上次清单.json>` 比对同主机同目录。

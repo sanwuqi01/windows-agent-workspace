@@ -21,6 +21,7 @@ from draft_compose import (
     _parse_layer_spec, assert_unencrypted_draft, clean_subtitles, main, overlay, pack_draft,
     repair_editable, update_ledger, verify_draft,
 )
+from verify_cut_semantics import verify_plan
 
 
 class DraftComposeTests(unittest.TestCase):
@@ -221,6 +222,8 @@ class DraftComposeTests(unittest.TestCase):
         self.assertEqual(result["problems"], [])
         tracks = assert_unencrypted_draft(out / "draft_content.json")["tracks"]
         self.assertEqual(tracks[-1]["segments"][0]["render_index"], -1)
+        with self.assertRaisesRegex(ValueError, "母稿"):
+            overlay(out / "draft_content.json", manifest, self.root / "duplicate", skip_process_check=True)
         # Also exercise layer inference without producer identifiers.
         self.draft["tracks"].insert(0, {"type": "video", "segments": [{
             "material_id": "video1", "volume": 0, "render_index": -1,
@@ -366,8 +369,19 @@ class DraftComposeTests(unittest.TestCase):
         self.assertEqual(len(row["files"]["shots"]), 1)
         with self.assertRaises(ValueError):
             update_ledger(batch, "另一人", "02", dst)
-        row = update_ledger(batch, "医生", "01", dst, reviewer="验收员")
+        (batch / "01_asr.txt").write_text("你好", encoding="utf-8")
+        plan = batch / "plan.json"
+        plan.write_text(json.dumps({"cuts": [{"id": "01", "asr_primary": "01_asr.txt",
+                                              "must_present": ["你好"]}]}), encoding="utf-8")
+        receipt = batch / "receipt.json"
+        receipt.write_text(json.dumps(verify_plan(plan)), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "--plan"):
+            update_ledger(batch, "医生", "01", dst, reviewer="验收员")
+        row = update_ledger(batch, "医生", "01", dst, reviewer="验收员",
+                            plan="plan.json", receipt="receipt.json", cut_id="01")
         self.assertEqual(row["review"]["sha256"], hashlib.sha256(final.read_bytes()).hexdigest())
+        self.assertEqual(row["review"]["semantic"]["cut_id"], "01")
+        self.assertEqual(len(row["review"]["media"]), 2)
         cover = batch / "封面.png"
         cover.write_bytes(b"cover")
         self.assertEqual(main(["ledger", "--batch-dir", str(batch), "--subject", "医生",
@@ -390,6 +404,33 @@ class DraftComposeTests(unittest.TestCase):
             "console.log(JSON.stringify(buildData().batches[0].episodes[0]))",
             ], env={**os.environ, "WORKBENCH_ROOT": str(self.root)}, cwd=repo, encoding="utf-8", capture_output=True, check=True)
         self.assertFalse(json.loads(node.stdout)["reviewed"])
+
+    def test_ledger_review_rejects_stale_semantics_and_preserves_progress(self):
+        batch = self.root / "batch"
+        batch.mkdir()
+        dst = "本期_打标.mp4"
+        (batch / dst).write_bytes(b"video")
+        (batch / "01_asr.txt").write_text("你好", encoding="utf-8")
+        plan = batch / "plan.json"
+        plan.write_text(json.dumps({"cuts": [{"id": "01", "asr_primary": "01_asr.txt",
+                                              "must_present": ["你好"]}]}), encoding="utf-8")
+        receipt = batch / "receipt.json"
+        receipt.write_text(json.dumps(verify_plan(plan)), encoding="utf-8")
+        row = update_ledger(batch, "医生", "01", dst,
+                            sets=["edit=01_asr.txt", f"draft={self.draft_path}"])
+        self.assertNotIn("review", row)
+        with self.assertRaisesRegex(ValueError, "本期 cut_id"):
+            update_ledger(batch, "医生", "01", dst, reviewer="验收员",
+                          plan="plan.json", receipt="receipt.json", cut_id="02")
+        (batch / "第二期.mp4").write_bytes(b"video")
+        with self.assertRaisesRegex(ValueError, "episode 不符"):
+            update_ledger(batch, "医生", "02", "第二期.mp4", reviewer="验收员",
+                          sets=[f"draft={self.draft_path}"], plan="plan.json", receipt="receipt.json", cut_id="01")
+        (batch / "01_asr.txt").write_text("改了", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "语义计划或回执"):
+            update_ledger(batch, "医生", "01", dst, reviewer="验收员",
+                          plan="plan.json", receipt="receipt.json", cut_id="01")
+        self.assertEqual(json.loads((batch / "交付清单.json").read_text())["episodes"][0]["files"]["edit"], "01_asr.txt")
 
     def test_overlay_emits_editable_clip_and_dedicated_speed_bindings(self):
         manifest = self.root / "clips_editable.json"

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "vertical_cinema",
+  "label": "V3 光影 · 悬浮竖排",
+  "layout": "vertical",
+  "card": {"box": [0, 384, 340, 726], "radius": 0, "fill": "#0B1B29", "border_width": 0, "opacity": 39, "feather": [126, 191]},
+  "logo": {"center": [118, 603], "diameter": 59, "rings": false},
+  "name": {"box": [69, 650, 98, 288], "size": 88, "min_size": 56, "four_char_size": 64, "tracking": 25, "min_tracking": 10, "color": "white"},
+  "details": {"box": [193, 589, 98, 344], "columns": 2, "size": 36, "min_size": 24, "tracking": 10, "min_tracking": 2, "color": "white"},
+  "accent": {"box": [182, 582, 3, 350], "color": "#F5D5A6"}
+}
