@@ -12,8 +12,9 @@ import time
 import uuid
 
 if __package__:
-    from . import draft_compose as drafts, production, studio_reader, timeline
+    from . import batch_intake, draft_compose as drafts, production, studio_reader, timeline
 else:
+    import batch_intake
     import draft_compose as drafts
     import production
     import studio_reader
@@ -198,11 +199,11 @@ class Jobs:
         self.config = config
         self.root = Path(config["root"]).resolve()
         self.jobs = {j["id"]: j for j in config["jobs"]}
-        if not self.jobs or len(self.jobs) != len(config["jobs"]):
+        if (not self.jobs and not config.get("agent_roots")) or len(self.jobs) != len(config["jobs"]):
             raise ValueError("制作任务标识不能为空或重复")
         for job in self.jobs.values():
-            if bool(job.get("source")) == bool(job.get("recipe")):
-                raise ValueError("每项任务需要一份工程包或一个制作任务文件")
+            if sum(bool(job.get(k)) for k in ("source", "recipe", "folder")) != 1:
+                raise ValueError("每个项目需要一个素材目录、工程包或制作任务文件")
             if not job["id"] or not job["title"] or not job["target"]:
                 raise ValueError("需要任务标识、名称和目标草稿名")
         roots = (production.ROOT, *production.READ_ONLY_ROOTS, Path(config["draft_root"]),
@@ -238,6 +239,11 @@ class Jobs:
             state.update(title=job["title"], target=job["target"], recipe=bool(job.get("recipe")), busy=busy)
             if state["status"] in ("preparing", "importing") and not busy:
                 state.update(status="failed", error="上次运行已中断，请重新准备")
+            if job.get("folder"):
+                state.update(raw=True, conflict="")
+            if job.get("folder") and not state.get("source"):
+                result[key] = state
+                continue
             try:
                 target = destination(self.config, job)
                 state["conflict"] = occupied(target, read(Path(self.config["root_meta"])))
@@ -246,7 +252,7 @@ class Jobs:
             result[key] = state
         return result
 
-    def run(self, key, action, revision=None):
+    def run(self, key, action, revision=None, *, dispatch=None, plan=""):
         if key not in self.jobs or action not in ("prepare", "import"):
             raise ValueError("未配置的任务或操作")
         with ExitStack() as locks:
@@ -295,7 +301,49 @@ class Jobs:
                 state = dict(status="preparing", revision=uuid.uuid4().hex, steps=pending("读取工程包") + checks)
                 save()
             try:
-                if action == "prepare":
+                if action == "prepare" and job.get("folder"):
+                    state["steps"] = pending("检查素材", "复制并校验", "写入记录")
+                    source = Path(job["folder"])
+                    step("检查素材", "核对文件范围", False)
+                    media = batch_intake.videos(source)
+                    if not media or any(p.resolve().parent != source for p in [*media, *source.glob("*.docx")]):
+                        raise ValueError("素材缺失或含有指向批次外的文件链接")
+                    step("检查素材", f"{len(media)} 个视频")
+                    output = self.root / "intake" / production.digest(job)
+                    batch = output / "workspace" / "batch"
+                    if batch.resolve() != batch:
+                        raise ValueError("入库工作目录被重定向")
+                    if dispatch:
+                        state["steps"].extend(pending("DSH 制作", "确认产物"))
+                        output.mkdir(parents=True, exist_ok=True)
+                        plan_file = output / ("plan-" + state["revision"] + ".md")
+                        plan_file.write_text(plan, encoding="utf-8")
+                        state.update(plan_file=str(plan_file))
+                    step("复制并校验", f"0 / {len(media)}", False)
+                    result = batch_intake.intake(
+                        source, batch, None, False, source.name, self.config.get("ffprobe") or "ffprobe", "ffmpeg",
+                        on_copy=lambda n, total: step("复制并校验", f"{n} / {total}", False))
+                    step("复制并校验", f"{len(media)} / {len(media)}")
+                    manifest = output / "inventory.json"
+                    atomic(manifest, result)
+                    step("写入记录", "已生成入库清单")
+                    state.update(inventory=str(manifest))
+                    if not dispatch:
+                        state.update(status="intake_done")
+                    else:
+                        directory = output / "workspace" / ("result-" + state["revision"])
+                        directory.mkdir()
+                        state.update(result_dir=str(directory))
+                        artifacts, package, waiting = dispatch(directory, step)
+                        state["artifacts"] = artifacts
+                        step("DSH 制作", "等待补充" if waiting else "已返回")
+                        step("确认产物", f"{len(artifacts)} 个文件")
+                        if package:
+                            state["proof"] = inspect_package(package, step)
+                            state.update(status="ready", source=str(package))
+                        else:
+                            state["status"] = "needs_input" if waiting else "files_ready"
+                elif action == "prepare":
                     if job.get("recipe"):
                         recipe = Path(job["recipe"])
                         plan = stage_plan(recipe)

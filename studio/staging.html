@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="studio.css" />
     <link rel="stylesheet" href="readonly.css" />
     <link rel="stylesheet" href="staging.css" />
+    <link rel="stylesheet" href="agent.css" />
   </head>
   <body>
     <aside>
@@ -18,6 +19,7 @@
         </svg>
         帧序 <b>STUDIO</b>
       </div>
+      <button id="newJob" class="primary">＋　新建派工</button>
       <nav aria-label="生产任务"></nav>
       <div class="privacy">制作完成后等待手动导入<br />不会自动写入剪映草稿箱</div>
     </aside>
@@ -28,13 +30,57 @@
           <em>/</em><span class="crumb">剪辑工作台</span>
           <select aria-label="切换任务" id="picker"></select>
         </div>
-        <div><span id="stamp"></span><button id="refresh">刷新数据</button></div>
+        <div>
+          <span id="stamp"></span><button id="refresh">刷新数据</button
+          ><button id="openAgent" aria-expanded="false" aria-controls="agentPanel">DSH 对话</button>
+        </div>
       </div>
       <div class="wrap">
         <div id="notice" role="status">正在读取本机交付清单和工程包…</div>
         <div id="project"></div>
       </div>
     </main>
+    <section id="agentPanel" hidden aria-label="DSH 对话与派工">
+      <header>
+        <h2><span>DSH</span> 对话与派工</h2>
+        <button id="closeAgent" class="icon" aria-label="关闭对话">✕</button>
+      </header>
+      <div class="binding">
+        <div><strong id="linkedTitle"></strong><button class="link" id="changePath">换路径</button></div>
+        <small id="linkedPath"></small>
+        <div id="pathForm" hidden>
+          <label for="agentPath">Windows 本机原素材目录</label>
+          <input
+            id="agentPath"
+            placeholder="粘贴含 MP4 或 MOV 的原素材文件夹路径"
+            maxlength="1024"
+            autocomplete="off"
+          />
+          <div>
+            <button id="bindPath">仅接入</button><button class="link" id="cancelBind">用当前项目</button>
+          </div>
+        </div>
+      </div>
+      <div id="transcript" role="log" aria-live="polite"></div>
+      <div id="agentPhase" role="status"></div>
+      <div class="composeBox">
+        <div class="suggestions">
+          <button id="checkPrompt">检查文件</button><button id="runPrompt">填写执行要求</button
+          ><button id="newChat">新对话</button>
+        </div>
+        <textarea
+          rows="4"
+          id="agentInput"
+          maxlength="2000"
+          placeholder="告诉 DSH 你要做什么，或追问上一轮的结果…"
+          aria-label="工作要求"
+        ></textarea>
+        <div class="sendActions">
+          <button id="chatOnly">只对话</button><button class="primary" id="dispatch">派工执行 ↗</button>
+        </div>
+        <p>对话会发送要求和项目摘要。执行范围限当前项目，导入剪映仍需手动确认。</p>
+      </div>
+    </section>
     <div id="toast" role="status" aria-live="polite"></div>
     <dialog id="confirmImport">
       <h2>导入剪映草稿</h2>
@@ -43,6 +89,7 @@
         <button id="dismiss">取消</button><button class="primary" id="commit">确认导入</button>
       </div>
     </dialog>
+    <script src="agent.js"></script>
     <script src="staging.js"></script>
     <script src="readonly.js"></script>
   </body>

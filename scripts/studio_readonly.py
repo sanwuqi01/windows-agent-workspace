@@ -24,6 +24,8 @@ ASSETS = {"": ("readonly.html", "text/html"), "studio.css": ("studio.css", "text
 
 
 class Reader(BaseHTTPRequestHandler):
+    media_policy = ""
+
     def log_message(self, *args):
         pass  # Session URLs and project paths stay out of logs.
 
@@ -36,7 +38,7 @@ class Reader(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
                          "style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; "
-                         "base-uri 'none'; form-action 'none'")
+                         "base-uri 'none'; form-action 'none'; " + self.media_policy)
         self.end_headers()
         self.wfile.write(content)
 

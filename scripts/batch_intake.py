@@ -136,7 +136,9 @@ def fix_docx(path: Path) -> bool:
 
 
 def dimensions(path: Path, ffprobe: str) -> tuple[int, int]:
-    run = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", str(path)], capture_output=True, text=True, check=True)
+    run = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", str(path)],
+                         capture_output=True, text=True, check=True,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     streams = json.loads(run.stdout).get("streams", [])
     if not streams:
         raise ValueError(f"no video stream: {path}")
@@ -233,6 +235,7 @@ def intake(
     workers: int = 1,
     video_encoder: str = "libx264",
     preset: str | None = None,
+    on_copy=None,
 ) -> dict:
     if workers < 1:
         raise ValueError(f"workers must be >= 1: {workers}")
@@ -268,6 +271,8 @@ def intake(
         target = work_dir / name
         sha = copy_verified(original, target)
         copied.append({"source": str(original), "dst": name, "sha256": sha})
+        if on_copy:
+            on_copy(len(copied), len(names))
     fixed = []
     has_title = {}
     for doc in docs:

@@ -1,0 +1,246 @@
+#project .title,
+#stage .stageHead {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#agentPanel {
+  overflow-y: auto;
+}
+.work[hidden],
+#agentPanel[hidden],
+#agentPanel [hidden] {
+  display: none !important;
+}
+#newJob {
+  margin: 0 5px 12px;
+  min-height: 39px;
+}
+.top #openAgent {
+  background: #242a28;
+  color: white;
+  font-weight: 550;
+  border-radius: 8px;
+  padding: 8px 13px;
+}
+.top #openAgent:before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  background: #bef581;
+  border-radius: 50%;
+}
+#agentPanel {
+  position: fixed;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: min(410px, 100vw);
+  background: #fff;
+  z-index: 6;
+  box-shadow: -7px 0 28px #17281a12;
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+}
+#agentPanel header,
+.binding > div,
+.sendActions,
+.suggestions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+#agentPanel header {
+  min-height: 62px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--line);
+}
+#agentPanel h2 span {
+  border-radius: 8px;
+  padding: 5px 9px;
+  color: var(--lime);
+  background: #242a28;
+  font-size: 13px;
+  margin-right: 5px;
+}
+.binding {
+  margin: 14px 16px 4px;
+  background: #f4f6f5;
+  border-radius: 11px;
+  padding: 10px 14px;
+}
+.binding strong {
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.binding small {
+  display: block;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 11px;
+}
+#pathForm {
+  display: block;
+  margin-top: 10px;
+}
+#pathForm label {
+  font-size: 12px;
+  color: var(--muted);
+}
+#agentPath,
+#agentInput {
+  box-sizing: border-box;
+  width: 100%;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  border-radius: 9px;
+  border: 1px solid #d9dee1;
+  padding: 10px 12px;
+  background: #fff;
+  color: var(--ink);
+}
+#agentPath {
+  margin: 5px 0 9px;
+}
+#agentInput {
+  resize: vertical;
+  min-height: 76px;
+  max-height: 200px;
+}
+#agentInput:focus,
+#agentPath:focus {
+  outline: 2px solid #95bf75;
+  outline-offset: 1px;
+}
+#transcript {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 65px;
+  padding: 18px 20px;
+  scrollbar-width: thin;
+}
+.startNote {
+  padding: 12px 3px;
+}
+.startNote p {
+  margin-top: 10px;
+  font-size: 13px;
+}
+.talk {
+  margin: 0 0 17px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.talk time {
+  margin-left: 10px;
+  font-size: 11px;
+  color: #8a9499;
+}
+.talk > div {
+  white-space: pre-wrap;
+  line-height: 1.75;
+  margin-top: 5px;
+}
+.talk.user {
+  background: #f2f4f6;
+  padding: 11px 14px;
+  border-radius: 12px 12px 3px 12px;
+  margin-left: 22px;
+}
+.talk.result {
+  background: #eef8e8;
+  color: #335426;
+  padding: 11px 14px;
+  border-radius: 10px;
+}
+.talk.error,
+#agentPhase.problem {
+  color: #953725;
+}
+#agentPhase:not(:empty) {
+  margin: 5px 20px;
+  padding: 7px 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: #4a6538;
+  max-height: 110px;
+  overflow: auto;
+}
+.composeBox {
+  border-top: 1px solid var(--line);
+  padding: 14px 18px 16px;
+}
+.suggestions {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.suggestions button,
+#bindPath {
+  font-size: 12px;
+  height: 30px;
+  padding: 0 10px;
+}
+.sendActions {
+  justify-content: flex-end;
+  margin-top: 9px;
+}
+.composeBox p {
+  font-size: 11px;
+  line-height: 1.6;
+  margin-top: 10px;
+}
+@media (min-width: 1550px) {
+  .agentOpen main {
+    margin-right: 410px;
+  }
+  .agentOpen .work {
+    grid-template-columns: minmax(0, 1fr) 260px;
+  }
+}
+@media (max-width: 780px) {
+  .top #stamp,
+  .top #refresh {
+    display: none;
+  }
+  .top #openAgent {
+    font-size: 12px;
+    padding: 7px 9px;
+  }
+}
+@media (max-height: 720px) {
+  .composeBox p,
+  .startNote {
+    display: none;
+  }
+  #agentInput {
+    height: 72px;
+  }
+  .binding {
+    margin-top: 6px;
+  }
+  .composeBox {
+    padding-block: 10px;
+  }
+}
+.videoPreview {
+  margin-top: 16px;
+}
+.videoPreview select {
+  max-width: 62%;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 6px;
+  background: white;
+}
+.videoPreview video {
+  display: block;
+  width: 100%;
+  height: clamp(260px, 52vh, 740px);
+  background: #191d1e;
+}

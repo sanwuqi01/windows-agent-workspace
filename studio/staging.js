@@ -2,6 +2,9 @@
 window.studioStage = (() => {
   const names = {
     idle: "待准备",
+    intake_done: "已入库",
+    needs_input: "等待补充",
+    files_ready: "产物已就绪",
     preparing: "正在准备",
     ready: "待导入",
     importing: "正在导入",
@@ -38,6 +41,14 @@ window.studioStage = (() => {
     const msg =
       error ||
       s.error ||
+      (s.raw && !s.busy
+        ? {
+            idle: "打开 DSH 对话，写下制作要求，先检查原片再按计划执行。",
+            intake_done: "工作副本已生成，可以继续向 DSH 派工。",
+            needs_input: "请打开 DSH 对话补充要求或选片。",
+            files_ready: "请查看下方产物。尚未生成可导入的草稿。",
+          }[s.status]
+        : "") ||
       (hasDraft && s.status === "imported"
         ? "已登记，可打开剪映查看。"
         : hasDraft
@@ -53,9 +64,9 @@ window.studioStage = (() => {
     const html = `<div class="stageHead">
       <div><div class="stageTitle"><h2>制作进度</h2><b class="flag ${s.status}">${esc(status)}</b>
       <small>${s.steps.length ? count + " / " + s.steps.length + " 步完成" : ""}</small></div>
-      <p>${active.source === "分期计划" ? "整批工程" : "草稿名"}　${esc(s.target)}</p></div>
+      <p>${s.raw ? "素材批次" : active.source === "分期计划" ? "整批工程" : "草稿名"}　${esc(s.target)}</p></div>
       <div class="buttons">
-        <button id="prepare" ${submitting || s.busy ? "disabled" : ""}>${s.status === "preparing" ? "正在准备…" : s.recipe ? (s.status === "idle" ? "开始制作" : "继续制作") : s.status === "idle" ? "准备工程" : "重新核验"}</button>
+        <button id="prepare" ${submitting || s.busy ? "disabled" : ""}>${s.status === "preparing" ? "正在准备…" : s.raw ? "向 DSH 派工" : s.recipe ? (s.status === "idle" ? "开始制作" : "继续制作") : s.status === "idle" ? "准备工程" : "重新核验"}</button>
         <button id="importDraft" class="primary" ${canImport ? "" : "disabled"}>${s.status === "importing" ? "正在导入…" : "导入剪映草稿"}</button>
       </div></div>
       <div class="checks">${s.steps
@@ -69,7 +80,7 @@ window.studioStage = (() => {
     if (last === html) return;
     last = html;
     box.innerHTML = html;
-    $("#prepare").onclick = () => submit("prepare", key, null);
+    $("#prepare").onclick = () => (s.raw ? window.studioAgent.open() : submit("prepare", key, null));
     $("#importDraft").onclick = () => {
       if (!canImport) return;
       pending = { id: key, revision: s.revision };
@@ -94,7 +105,12 @@ window.studioStage = (() => {
       current = next;
       if (updated || error === "进度连接中断，请重新打开制作看板。") error = "";
       render();
-      if (updated && ["ready", "imported"].includes(next.status) && !submitting) await refresh();
+      if (
+        updated &&
+        ["ready", "imported", "intake_done", "files_ready", "needs_input"].includes(next.status) &&
+        !submitting
+      )
+        await refresh();
     } catch {
       if (key !== id) return;
       error = "进度连接中断，请重新打开制作看板。";
@@ -149,7 +165,9 @@ window.studioStage = (() => {
   };
   return {
     select(task) {
+      window.studioAgent.select(task);
       key = task.job;
+      if (task.source === "原素材批次") document.querySelector(".work").hidden = true;
       last = "";
       current = null;
       error = "";
