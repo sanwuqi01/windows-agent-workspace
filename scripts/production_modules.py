@@ -281,7 +281,7 @@ def sfx(c):
 
 @module("icons", {"brief": "file", "min_gap": "seconds?", "tail_guard": "seconds?",
                   "avoid_ranges": "file?", "edits": "file?"}, "placements",
-        after=(*TIMELINE, "shots", "namebar", "kinetic"), version=5)
+        after=(*TIMELINE, "shots", "namebar", "kinetic"), version=6)
 def icons(c):
     target = c.out / "placements.json"
     args = c.flags("min_gap", "tail_guard", "avoid_ranges")

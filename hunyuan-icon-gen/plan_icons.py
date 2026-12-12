@@ -68,23 +68,27 @@ def publish_external_file(
 
 # Deterministic medical & lifestyle icon concept dictionary (keyword triggers -> concrete visual object)
 CONCEPT_RULES: list[tuple[str, tuple[str, ...], str, str]] = [
-    ("folic_capsule", ("叶酸", "胶囊", "药片"), "一颗白色与橙色相接的营养胶囊", "营养补充"),
+    ("folic_capsule", ("胶囊", "叶酸", "叶酸胶囊"), "一颗橙白双色营养胶囊", "营养补充"),
+    ("pill", ("药片", "片剂"), "一片乳白色圆形药片，略带厚度，正面有一条浅浅的直线刻痕，斜侧面朝前", "药品"),
+    ("medicine_bottle", ("药瓶", "药品", "药物", "维生素", "维生素B6", "维生素B12"), "一只完整的乳白色维生素药瓶，蓝绿色细竖纹旋盖紧闭，瓶身有一道青绿色色带，微向左倾", "药品"),
+    ("red_blood_cell", ("红细胞", "贫血", "红血球"), "一枚完整的珊瑚红色红细胞，斜俯视，双凹圆盘形，厚实圆润的边缘，中央浅凹但有底，内侧绯红渐变", "血液"),
+    ("blood_drop", ("血滴", "一滴血"), "一滴鲜红的血滴，尖端向上，底部圆润饱满，左上有小块留白高光", "血液"),
     ("calendar_months", ("日历", "复查", "预约"), "一本蓝色双环台历，日期栏只有一个橙色圆点", "日期提醒"),
-    ("clinic_report", ("检查报告", "报告单", "化验单", "诊断书"), "一张夹在蓝色夹板上的白色检查报告单", "临床检查"),
+    ("clinic_report", ("检查报告", "报告单", "化验单", "诊断书"), "一张折角的白色检查报告单，蓝色分栏，浅灰短横线", "临床检查"),
     ("insurance_card", ("社保卡", "医保卡"), "一张横向蓝色社保卡，左侧嵌金色芯片", "就医材料"),
-    ("sms_phone", ("短信", "手机提醒"), "一部竖向蓝色智能手机，浅色屏幕右上紧贴一枚橙色信封，信封封口清晰", "短信提醒"),
-    ("clinic_stamp", ("盖章", "公章"), "一枚红色圆柄办公印章，圆形印面朝下", "手续办理"),
+    ("sms_phone", ("手机", "短信", "手机提醒", "智能手机"), "一部竖向蓝色智能手机，浅色屏幕内有青绿色消息气泡", "短信提醒"),
+    ("clinic_stamp", ("公章", "盖章"), "一枚红色圆柄办公印章，圆形印面朝下", "手续办理"),
     ("salmon", ("三文鱼",), "一片橙粉色三文鱼切片，弧状白色纹理清晰", "饮食"),
     ("ginger", ("生姜",), "一块浅黄色鲜姜，露出一处平整切面", "饮食"),
 ]
 
 # Specify an object's own materials and the detail that should read at thumbnail scale.
 COLOR_SUBJECTS = {
-    "folic_capsule": "一颗斜放的硬胶囊，乳白色胶囊帽套在浅青绿色囊身上，接缝有一圈细窄的凸起，表面有细长柔光",
+    "folic_capsule": "一粒橙白双色硬胶囊，从左上到右下倾斜约四十度，左半截鲜亮橙红色，右半截乳白色，正中接缝清楚，两端圆润饱满",
     "calendar_months": "一本翻页台历，砖红色顶边，银色双环扣，米白纸页轻轻卷起一角，浅灰日期方格中一格被红圈标记",
-    "clinic_report": "一块墨绿色检查报告夹板，顶端是拉丝银色夹扣，白纸上有一条清晰的蓝绿色折线和几道浅灰横线",
+    "clinic_report": "一张白色检查报告单，右下角微微卷起，纸面有一条清晰的蓝绿色折线和几道浅灰横线",
     "insurance_card": "一张横放的浅蓝色医保卡，深蓝防伪波纹，左侧嵌入分区清楚的金属芯片，右侧浅色人像剪影",
-    "sms_phone": "蓝灰色金属边框智能手机向左微倾，青蓝渐变屏幕上有白色消息气泡。一只珊瑚橙色立体信封压在屏幕右下方，宽度与手机相当，纸张翻盖和折缝清晰",
+    "sms_phone": "一部蓝灰色金属边框的智能手机向左微倾，青蓝渐变屏幕内有醒目的白色消息气泡，边框清晰",
     "clinic_stamp": "一枚朱红色圆柄公章，树脂手柄有柔亮反光，短银色连接环下方露出深红色橡胶印面",
     "salmon": "一块厚切三文鱼，鲜橙粉色切面有弯曲的乳白脂肪纹，侧面保留一条银灰鱼皮，湿润细腻",
     "ginger": "一块有自然分叉的鲜姜，浅棕色姜皮上有细短生长纹，向前露出淡黄色的湿润切面和纤维",
@@ -96,7 +100,7 @@ INK_SUBJECTS = {
     "calendar_months": "一页白色双环台历，内部镂空，日期用简洁方格表示，只有一个格子涂实浅柠檬黄",
     "clinic_report": "白色轮廓的竖向检查报告夹，顶端夹扣，一道醒目的浅柠檬黄心电折线横穿中部",
     "insurance_card": "一张横向医保卡，白色空心外轮廓，左侧为一块浅柠檬黄芯片，芯片刻有分区切线",
-    "sms_phone": "一部竖向智能手机，白色空心轮廓，纯黑屏幕。一只浅柠檬黄实心大信封从屏幕中央向右探出，宽度略大于手机，黑色V形折缝清晰，信封右上两笔白色短提示线",
+    "sms_phone": "一部竖向智能手机，白色空心轮廓，纯黑屏幕内有浅柠檬黄消息气泡",
     "clinic_stamp": "一枚竖直办公印章，圆柄为白色轮廓，宽大的印面为浅柠檬黄实色，底部有一条清晰切缝",
     "salmon": "一片三文鱼排，弯月形浅柠檬黄鱼肉，白色弧形脂肪纹与外沿，切面朝前",
     "ginger": "一块分叉的鲜姜，白色外轮廓和短纹理，前端一处椭圆形切面为浅柠檬黄实色",
@@ -104,9 +108,48 @@ INK_SUBJECTS = {
 
 
 def _subject(concept_id: str, original: str, style_id: str) -> str:
-    if style_id == "object_color":
+    if style_id in ("watercolor", "object_color"):
         return COLOR_SUBJECTS.get(concept_id, original)
     return INK_SUBJECTS.get(concept_id, original) if style_id == "kinetic_ink" else original
+
+
+# The first word is the drawable noun. Other words only anchor it to the transcript.
+_BY_WORD = {word.casefold(): (cid, words[0], obj) for cid, words, obj, _ in CONCEPT_RULES for word in words}
+_JOINED = re.compile(
+    r"[、+＋&/／|]|以及|还有|并排|叠放|搭配|配上|旁边|旁放|一组|一对|一排|多枚|若干|"
+    r"[两二三四五六七八九十多2-9][只个粒颗枚片瓶张块部滴]|(?:和|与|及|加上|跟|配)(?:另)?一[只个粒颗枚片瓶张块部滴]"
+)
+_OBJECT_WORDS = re.compile(r"药瓶|胶囊|药片|红细胞|红血球|血滴|手机|信封|注射器|听诊器|体温计|血压计")
+
+
+def _single_word(value: Any, field: str) -> str:
+    if isinstance(value, str):
+        word = re.sub(r"\s+(?=[A-Za-z0-9])", "", value.strip())
+        if (re.fullmatch(r"[\u3400-\u9fffA-Za-z0-9-]{1,20}", word)
+                and not re.search(r"(?<=.)[和与跟或及](?=.)|加上|配上|还有", word)
+                and not _JOINED.search(word) and len(set(_OBJECT_WORDS.findall(word))) <= 1):
+            return word
+    raise ValueError(f"{field} 只能填一个名词。并列物件分别选取对应口播时码，空档不足时只选一个")
+
+
+def _watercolor_subject(word: str) -> tuple[str, str]:
+    match = _BY_WORD.get(word.casefold())
+    if match:
+        cid, noun, description = match
+        return noun, _subject(cid, description, "watercolor")
+    return word, f"唯一主体是{word}，以自然本色表现材质和识别特征"
+
+
+def check_watercolor_item(item: dict) -> None:
+    """Check the exact, single-subject prompt again before cache lookup or generation."""
+    subject = item.get("visual_subject")
+    if "keyword" in item:
+        _single_word(item["keyword"], "keyword")
+    if "noun" in item or "keyword" in item:
+        _, subject = _watercolor_subject(_single_word(item.get("noun", item.get("keyword")), "noun"))
+    if (not isinstance(subject, str) or not subject or subject != item.get("visual_subject")
+            or item.get("prompt") != build_prompt(subject, "watercolor")):
+        raise ValueError("彩铅水彩图标提示词与单物件描述不符，请重新 compile")
 
 
 def _extract_plain_text(path: Path) -> str:
@@ -136,10 +179,16 @@ def build_prompt(visual_subject: str, style_id: str | None = None) -> str:
     styles = TOKENS["styles"]
     if sid not in styles:
         raise ValueError(f"不支持的图标风格：{sid}（可选：{sorted(styles)}）")
-    if sid in ("object_color", "clinical_3d", "kinetic_ink") and re.search(
+    if sid in ("watercolor", "object_color", "clinical_3d", "kinetic_ink") and re.search(
         r"磨砂玻璃|光球|光核|光环|光晕|光柱|光雾|光点|几何体|分子球|立方体|漂浮|悬浮|台阶|分屏|拼贴|九宫格", visual_subject
     ):
         raise ValueError(f"visual_subject 请直接描述台词里的实物，去掉抽象替身和装饰：{visual_subject}")
+    if sid == "watercolor" and (
+        _JOINED.search(visual_subject) or len(set(_OBJECT_WORDS.findall(visual_subject))) > 1
+        or len(re.findall(r"一[枚只粒颗片瓶张块部滴个]", visual_subject)) > 1
+        or re.search(r"(?<=.)[和与跟或及](?=.)", re.split(r"[，。,:：]", visual_subject, maxsplit=1)[0])
+    ):
+        raise ValueError("visual_subject 每张只能画一个物件，请用 noun 指定单个名词后重新编译")
     style = styles[sid]["aesthetic"]
     return f"{visual_subject}。{style}。"
 
@@ -607,12 +656,19 @@ def compile_icon_brief(
         concept = item["concept_id"]
         subject = item.get("visual_subject")
         keyword = item.get("keyword")
+        noun = None
         if "keyword" in item:
             if not isinstance(keyword, str) or not _words(keyword):
                 raise ValueError(f"{concept} 的 keyword 必须是字幕原词")
-            if subject is None:
+            if style_id == "watercolor":
+                _single_word(keyword, f"{concept}.keyword")
+            elif subject is None:
                 subject = next((_subject(cid, obj, style_id) for cid, words, obj, _ in CONCEPT_RULES
                                 if keyword in words), None)
+        if style_id == "watercolor" and ("noun" in item or keyword is not None):
+            # Never append a free-form brief or the rest of the sentence to a named object.
+            word = _single_word(item.get("noun", keyword), f"{concept}.noun")
+            noun, subject = _watercolor_subject(word)
         if not isinstance(subject, str) or not 4 <= len(subject.strip()) <= 80:
             raise ValueError(f"{concept} 的 visual_subject 必须是 4–80 字的字符串")
         subtitle = item.get("subtitle_ref", keyword or "")
@@ -643,6 +699,7 @@ def compile_icon_brief(
         compiled.append({
             "concept_id": concept,
             "visual_subject": subject.strip(),
+            **({"noun": noun} if noun is not None else {}),
             "subtitle_ref": subtitle,
             **({"keyword": keyword.strip()} if keyword is not None else {}),
             "prompt": build_prompt(subject.strip(), style_id),
@@ -718,7 +775,8 @@ def plan_icons_from_text(
                 "style_label": style_meta["label"],
                 "blend_mode_hint": style_meta["blend_mode_hint"],
                 "category": category,
-                "matched_keywords": hits,
+                "matched_keywords": [max(hits, key=len)] if sid == "watercolor" else hits,
+                **({"noun": keywords[0]} if sid == "watercolor" else {}),
                 "visual_subject": visual_subject,
                 "prompt": prompt,
                 "cloud_storage_path": f"{TOKENS['storage_isolation']['cloud_storage_prefix']}{concept_id}_{seed}.jpg",
@@ -847,7 +905,7 @@ def legacy_plan_main(argv: list[str]) -> int:
     parser.add_argument("output_json", nargs="?", type=Path, help="可选：输出 icon_plan.json 路径（省略或用 '-' 则仅输出到 stdout，本机零落盘）")
     parser.add_argument("--max", type=int, default=4, dest="max_icons", help="最多规划概念数（默认 4）")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="固定随机种子以保证风格复现")
-    parser.add_argument("--style", choices=tuple(TOKENS["styles"]), default=None, help="默认保留物件本色的立体插图")
+    parser.add_argument("--style", choices=tuple(TOKENS["styles"]), default=None, help="默认彩铅水彩单物件")
     parser.add_argument("--ab-test", action="store_true", help="兼容旧参数，输出当前配置中的全部风格")
     args = parser.parse_args(argv)
 

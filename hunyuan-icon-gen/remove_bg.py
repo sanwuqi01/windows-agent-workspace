@@ -279,7 +279,32 @@ def _with_shadow(image, *, radius: float, strength: float):
     return shadow
 
 
-def _fit_subject(path: Path, size: int, *, ink_kind: str | None = None, shadow: bool = False) -> None:
+def _single_subject_mask(image, mask):
+    """Ignore isolated paint specks, but never silently crop a second object."""
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter
+
+    # Work on a coarse silhouette so pencil strokes and small gaps stay connected.
+    small = mask.resize((128, 128), Image.Resampling.BOX).point(lambda a: 255 if a >= 96 else 0)
+    small = small.filter(ImageFilter.MaxFilter(3))
+    parts = []
+    while (first := small.tobytes().find(b"\xff")) >= 0:
+        ImageDraw.floodfill(small, (first % 128, first // 128), 128)
+        area = small.histogram()[128]
+        if area >= 48:
+            parts.append((area, small.point(lambda v: 255 if v == 128 else 0)))
+        small = small.point(lambda v: 255 if v == 255 else 0)
+    if not parts:
+        raise ValueError("图标去背后没有可见主体")
+    parts.sort(key=lambda pair: pair[0], reverse=True)
+    if len(parts) > 1 and parts[1][0] >= parts[0][0] * .04:
+        raise ValueError("彩铅水彩图标有多个分离主体，请只生成一个物件")
+    keep = parts[0][1].resize(mask.size, Image.Resampling.NEAREST)
+    image.putalpha(ImageChops.darker(image.getchannel("A"), keep))
+    return ImageChops.darker(mask, keep)
+
+
+def _fit_subject(path: Path, size: int, *, ink_kind: str | None = None, shadow: bool = False,
+                 watercolor: bool = False) -> None:
     """Fit the keyed subject once, keeping a detached provider mark in its original corner."""
     from PIL import Image
 
@@ -298,6 +323,8 @@ def _fit_subject(path: Path, size: int, *, ink_kind: str | None = None, shadow: 
         mark.thumbnail((max(1, round(size * .24)), max(1, round(size * .10))), Image.Resampling.LANCZOS)
         mask.paste(0, corner)
         image.paste((0, 0, 0, 0), corner)
+    if watercolor:
+        mask = _single_subject_mask(image, mask)
     box = mask.getbbox()
     if box is None:
         raise ValueError("图标去背后没有可见主体")
@@ -312,7 +339,15 @@ def _fit_subject(path: Path, size: int, *, ink_kind: str | None = None, shadow: 
     subject = image.crop((left - 2, top - 2, right + 2, bottom + 2))
     subject = subject.resize(tuple(max(1, round(v * factor)) for v in subject.size), Image.Resampling.LANCZOS)
     result = Image.new("RGBA", (size, size))
-    result.paste(subject, ((size - subject.width) // 2, (size - subject.height) // 2))
+    x, y = (size - subject.width) // 2, (size - subject.height) // 2
+    if watercolor and mark is not None:
+        gap = round(size * .02)
+        right = max(0, size - mark.width - gap - x)
+        if right < subject.width:
+            edge = subject.getchannel("A").crop((right, 0, subject.width, subject.height)).getbbox()
+            if edge:
+                y = max(0, min(y, size - mark.height - gap - edge[3]))
+    result.paste(subject, (x, y))
     if ink_kind:
         result = _kinetic_ink(result, phone=ink_kind == "sms_phone")
     elif shadow:
@@ -355,6 +390,7 @@ def key_icon_to_transparent_png(
     fit_subject: bool = False,
     ink_kind: str | None = None,
     object_color: bool = False,
+    watercolor: bool = False,
 ) -> Path:
     _assert_no_symlink_path(input_path)
     _assert_no_symlink_path(output_path)
@@ -372,10 +408,14 @@ def key_icon_to_transparent_png(
         _validate_png(input_path, lambda reason: ValueError(f"无效源 PNG：{input_path}（{reason}）"))
     key_hex = "0x000000" if bg == "black" else "0xFFFFFF"
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    object_color = object_color or watercolor
     if object_color and bg == "black":
         from PIL import UnidentifiedImageError
         try:
             similarity, blend = _black_threshold(input_path), .035
+            if watercolor:
+                # Black watercolor backdrops can include faint brush texture.
+                similarity = max(.10, similarity)
         except UnidentifiedImageError:
             # FFmpeg remains the decoder for formats Pillow does not recognize.
             pass
@@ -392,7 +432,7 @@ def key_icon_to_transparent_png(
             "-frames:v", "1", "-c:v", "png", "-pix_fmt", "rgba", "-f", "image2", str(staged),
         ], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if fit_subject:
-            _fit_subject(staged, size, ink_kind=ink_kind, shadow=object_color)
+            _fit_subject(staged, size, ink_kind=ink_kind, shadow=object_color, watercolor=watercolor)
         validate_rgba_png(staged, (size, size))
 
     publish_external_file(output_path, render, path_error=path_error)

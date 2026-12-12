@@ -275,24 +275,27 @@ class HunyuanIconTests(unittest.TestCase):
         self.assertEqual([row["concept_id"] for row in plan["icons"]], ["folic_capsule"])
         self.assertEqual(plan_icons.plan_icons_from_text("一定要注意这四步，避免风险")["icons"], [])
         for icon in plan["icons"]:
-            self.assertEqual(icon["style_id"], "object_color")
+            self.assertEqual(icon["style_id"], "watercolor")
             req = icon["cloudbase_request"]
             self.assertEqual(req["model"], "hy-image-v3.5-preview")
             self.assertEqual(req["size"], "1024x1024")
-            self.assertIn("胶囊帽", icon["prompt"])
+            self.assertIn("橙白双色硬胶囊", icon["prompt"])
             self.assertNotIn("磨砂玻璃", icon["prompt"])
 
     def test_new_and_legacy_plans_agree_on_subject_and_cannot_share_a_cache(self):
         item = {"keyword": "短信", "concept_id": "sms_phone", "start_s": 2, "duration_s": 1.8}
         data = brief(12, item)
-        color = plan_icons.compile_icon_brief(data)
+        watercolor = plan_icons.compile_icon_brief(data)
+        color = plan_icons.compile_icon_brief({**data, "style_id": "object_color"})
         ink = plan_icons.compile_icon_brief({**data, "style_id": "kinetic_ink"})
         old = plan_icons.compile_icon_brief({**data, "style_id": "clinical_3d"})
-        self.assertIn("橙色信封", old["items"][0]["prompt"])
+        self.assertIn("智能手机", old["items"][0]["prompt"])
         self.assertIn("浅柠檬黄", ink["items"][0]["prompt"])
-        self.assertIn("珊瑚橙色", color["items"][0]["prompt"])
-        self.assertEqual(len({plan_cache_file(Path("cache"), p) for p in (color, ink, old)}), 3)
-        for plan in (color, ink, old):
+        self.assertIn("金属边框", color["items"][0]["prompt"])
+        self.assertIn("彩铅", watercolor["items"][0]["prompt"])
+        self.assertEqual(len({plan_cache_file(Path("cache"), p) for p in (watercolor, color, ink, old)}), 4)
+        for plan in (watercolor, color, ink, old):
+            self.assertNotIn("信封", plan["items"][0]["prompt"])
             legacy = plan_icons.plan_icons_from_text("会收到短信", style_id=plan["style_id"])["icons"][0]
             self.assertEqual(plan["items"][0]["prompt"], legacy["cloudbase_request"]["messages"][0]["content"][0]["text"])
         with self.assertRaisesRegex(ValueError, "不支持的图标风格"):
@@ -318,7 +321,7 @@ class HunyuanIconTests(unittest.TestCase):
             draw.rectangle((150, 255, 389, 390), fill=(240, 105, 96))
             draw.rectangle((426, 471, 498, 491), fill="white")
             src.save(raw)
-            plan = plan_icons.plan_icons_from_text("短信")
+            plan = plan_icons.plan_icons_from_text("短信", style_id="object_color")
             plan["icons"][0]["source"] = str(raw)
             result = icon_track.generate_icons_via_http(plan, cache_dir=tmp / "cached")
             with Image.open(result["icons"][0]["alpha_png"]) as im:
@@ -457,6 +460,69 @@ class HunyuanIconTests(unittest.TestCase):
 
 
 class IconCompileTests(unittest.TestCase):
+    def test_watercolor_separates_spoken_words_from_the_one_drawable_noun(self):
+        words = [("贫血", "红细胞"), ("维生素 B6", "药瓶"), ("胶囊", "胶囊"), ("药片", "药片")]
+        items = [proposal(f"icon{i}", start=i * 3, duration=2, keyword=word,
+                          subtitle_ref="贫血和维生素 B6，药瓶、胶囊、药片",
+                          visual_subject="一只药瓶旁有两粒胶囊和红细胞") for i, (word, _) in enumerate(words)]
+        plan = plan_icons.compile_icon_brief(brief(20, *items))
+        for item, (word, noun) in zip(plan["items"], words):
+            self.assertEqual((item["keyword"], item["noun"]), (word, noun))
+            self.assertIn(noun, item["prompt"])
+            self.assertNotIn("血滴", item["prompt"])
+            self.assertFalse(any(other in item["prompt"] for _, other in words if other != noun))
+            plan_icons.check_watercolor_item(item)
+        manual = dict(items[0], keyword="贫血", noun="血滴")
+        selected = plan_icons.compile_icon_brief(brief(12, manual))["items"][0]
+        self.assertIn("血滴", selected["prompt"])
+        self.assertNotIn("红细胞", selected["prompt"])
+        fallback = plan_icons.plan_icons_from_text("药瓶中的药片和胶囊，贫血与红细胞", max_icons=8)
+        self.assertCountEqual([icon["noun"] for icon in fallback["icons"]], [noun for _, noun in words])
+        for icon in fallback["icons"]:
+            self.assertEqual(len(icon["matched_keywords"]), 1)
+            plan_icons.check_watercolor_item(icon)
+
+    def test_rejects_lists_overlaps_and_changed_prompts_before_http(self):
+        item = dict(keyword="贫血", concept_id="cell", start_s=2, duration_s=2)
+        for field, value in [("keyword", "胶囊和药瓶"), ("noun", "药瓶、胶囊"), ("noun", "两枚红细胞"),
+                             ("noun", "药片+药瓶"), ("noun", "红细胞血滴"), ("noun", ["胶囊", "药片"])]:
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "一个名词"):
+                plan_icons.compile_icon_brief(brief(12, {**item, field: value}))
+        for legacy in ("一只药瓶和一粒胶囊", "苹果和香蕉"):
+            with self.assertRaisesRegex(ValueError, "只能画一个物件"):
+                plan_icons.compile_icon_brief(brief(12, proposal(visual_subject=legacy)))
+        with self.assertRaisesRegex(ValueError, "不得重叠"):
+            plan_icons.compile_icon_brief(brief(12, item, dict(item, concept_id="pill", keyword="胶囊", start_s=3)))
+        plan = plan_icons.plan_icons_from_text("贫血和维生素B6")
+        plan["icons"][-1]["prompt"] += "再配两粒胶囊"
+        with tempfile.TemporaryDirectory() as tmp, patch.object(icon_track, "_call_cloudbase_http") as http:
+            with self.assertRaisesRegex(ValueError, "重新 compile"):
+                icon_track.generate_icons_via_http(plan, cache_dir=Path(tmp), endpoint=ENDPOINT, token=TEST_TOKEN)
+            http.assert_not_called()
+
+    def test_watercolor_filters_specks_and_keeps_clearance_around_the_mark(self):
+        from PIL import Image, ImageDraw
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "icon.png"
+            source = Image.new("RGBA", (512, 512))
+            draw = ImageDraw.Draw(source)
+            draw.rectangle((64, 64, 447, 447), fill="#e46842")
+            draw.point((32, 64), fill="white")
+            draw.rectangle((426, 471, 498, 491), fill="white")
+            source.save(path)
+            remove_bg._fit_subject(path, 512, watercolor=True)
+            with Image.open(path) as result:
+                self.assertEqual(result.getpixel((460, 480)), (255, 255, 255, 255))
+                self.assertEqual(result.getpixel((460, 456))[3], 0)
+                visible = result.getchannel("A").point(lambda a: 255 if a >= 96 else 0)
+                self.assertLessEqual(abs(visible.crop((0, 0, 512, 460)).getbbox()[0] - 36), 2)
+            draw.rectangle((0, 0, 511, 511), fill=(0, 0, 0, 0))
+            draw.ellipse((40, 50, 295, 315), fill="red")
+            draw.ellipse((320, 300, 440, 420), fill="red")
+            source.save(path)
+            with self.assertRaisesRegex(ValueError, "多个分离主体"):
+                remove_bg._fit_subject(path, 512, watercolor=True)
+
     def test_word_must_be_at_the_cut_position_before_any_cloud_request(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -479,7 +545,7 @@ class IconCompileTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "未命中字幕原词.*前往服务台"):
                 plan_icons.compile_icon_brief(brief(30, {**item, "start_s": 2}), draft=draft)
             with self.assertRaisesRegex(ValueError, "去掉抽象替身"):
-                plan_icons.compile_icon_brief(brief(30, {**item, "visual_subject": "七颗光球围成一圈"}), draft=draft)
+                plan_icons.compile_icon_brief(brief(30, proposal(visual_subject="七颗光球围成一圈")))
             plan["items"][0]["start_s"] = 2
             with patch.object(icon_track, "_call_cloudbase_http") as http, self.assertRaisesRegex(ValueError, "未命中"):
                 icon_track.inject_icon_track(path, plan, cache_dir=root / "cache", http_config=(ENDPOINT, TEST_TOKEN))
@@ -528,7 +594,7 @@ class IconCompileTests(unittest.TestCase):
         result = plan_icons.compile_icon_brief(data, avoid_ranges=avoid, base_seed=100)
         self.assertEqual(result["schema_version"], 3)
         self.assertEqual(result["episode_id"], data["episode_id"])
-        self.assertEqual(result["style_id"], "object_color")
+        self.assertEqual(result["style_id"], "watercolor")
         self.assertEqual(result["model"], "hy-image-v3.5-preview")
         self.assertEqual(result["pacing_summary"], {
             "duration_s": 72, "avoid_total_s": 24, "available_s": 48,
@@ -538,7 +604,7 @@ class IconCompileTests(unittest.TestCase):
         })
         first, second, third = result["items"]
         self.assertEqual(first, {
-            **proposal(), "prompt": plan_icons.build_prompt(first["visual_subject"], "object_color"),
+            **proposal(), "prompt": plan_icons.build_prompt(first["visual_subject"], "watercolor"),
             "size": "1024x1024", "seed": 100, "corner": "top_left",
             "scale": 0.34, "key_bg": "black",
         })

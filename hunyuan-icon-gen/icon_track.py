@@ -38,7 +38,7 @@ if __package__:
         DEFAULT_MIN_GAP_S, DEFAULT_SCALE, DEFAULT_TAIL_GUARD_S, SAFE_CORNERS, TOKENS, TRACK_DEFAULTS, US_PER_SECOND,
         _compute_free_windows_us, _format_us, _max_fittable, _number, _seconds, _timed_ranges, _to_us, _usable_seconds,
         check_avoid_ranges, compute_density_bounds, check_caption, check_scale, draft_captions, DEFAULT_CORNER,
-        read_plan_json, validate_placements, validated_concept_id,
+        check_watercolor_item, read_plan_json, validate_placements, validated_concept_id,
         EXCLUDED_RUNTIME_TOP_DIRS as EXCLUDED_RUNTIME_TOP_DIRS,
         assert_external_path as _assert_outside_repo,
         publish_external_file as _publish_file,
@@ -49,7 +49,7 @@ else:
         DEFAULT_MIN_GAP_S, DEFAULT_SCALE, DEFAULT_TAIL_GUARD_S, SAFE_CORNERS, TOKENS, TRACK_DEFAULTS, US_PER_SECOND,
         _compute_free_windows_us, _format_us, _max_fittable, _number, _seconds, _timed_ranges, _to_us, _usable_seconds,
         check_avoid_ranges, compute_density_bounds, check_caption, check_scale, draft_captions, DEFAULT_CORNER,
-        read_plan_json, validate_placements, validated_concept_id,
+        check_watercolor_item, read_plan_json, validate_placements, validated_concept_id,
         EXCLUDED_RUNTIME_TOP_DIRS as EXCLUDED_RUNTIME_TOP_DIRS,
         assert_external_path as _assert_outside_repo,
         publish_external_file as _publish_file,
@@ -221,6 +221,8 @@ def _prepare_asset(
         raise ValueError(f"{concept}.cloudbase_request 必须是对象")
     # Unversioned plans may carry pre-existing, custom prompts and keyed sources.
     style = _trimmed_text(item.get("style_id", plan.get("style_id", "frosted_3d")), f"{concept}.style_id")
+    if style == "watercolor" and not source:
+        check_watercolor_item(item)
     model = _trimmed_text(request.get("model", item.get("model", plan.get("model", TOKENS["model"]))), f"{concept}.model")
     size = _trimmed_text(request.get("size", item.get("size", TOKENS["size"])), f"{concept}.size")
     seed = request.get("seed", item.get("seed"))
@@ -319,10 +321,10 @@ def _stage_alpha_icon(
         ink_kind = None
         if asset.style == "kinetic_ink" and asset.background == "black":
             ink_kind = "sms_phone" if "手机" in asset.prompt and "信封" in asset.prompt else "object"
-        color = asset.style == "object_color"
+        color = asset.style in ("watercolor", "object_color")
         key_icon_to_transparent_png(
             raw_path, staged_alpha, bg=asset.background, fit_subject=color or asset.style == "clinical_3d",
-            ink_kind=ink_kind, object_color=color,
+            ink_kind=ink_kind, object_color=color, watercolor=asset.style == "watercolor",
         )
     validate_rgba_png(staged_alpha)
     return staged_alpha, response
