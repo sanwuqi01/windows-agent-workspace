@@ -56,7 +56,7 @@ async function refresh() {
     let group;
     $("nav").innerHTML = tasks
       .map((t, i) => {
-        const label = t.source === "分期计划" ? t.batch : "合并工程包";
+        const label = t.group || (t.source === "分期计划" ? t.batch : "合并工程包");
         const divider = group === label ? "" : `<p>${esc(label)}</p>`;
         group = label;
         return (
@@ -76,7 +76,7 @@ async function refresh() {
     $("#notice").textContent =
       "本次读取失败。" +
       (active ? "下方保留上次数据。" : "") +
-      "请重试，或双击桌面上的生产只读图标重新连接。";
+      "请重试，或双击桌面上对应的图标重新连接。";
   } finally {
     $("#refresh").disabled = false;
   }
@@ -116,6 +116,7 @@ function select(number) {
       <input type="search" id="filter" placeholder="筛选文件名或类型" aria-label="筛选文件名或类型" /></header>
       <div id="results"></div>
     </section>`;
+  window.studioStage?.select(task);
   $("#filter").oninput = showFiles;
   showFiles();
   draw();

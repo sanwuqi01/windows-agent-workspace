@@ -31,6 +31,36 @@ python -B -X utf8 scripts/studio_readonly.py --config F:/剪辑运行/readonly.j
 - 「工程包实轨」只解析 `drafts` 中指定的明文草稿和包内引用的 `Resources` 文件。非明文终稿不会用分期计划代替。两个列表可只配置其中一个。
 - 点字幕或轨道可定位，播放键仅移动游标。下方可筛选产物、查看文件是否存在和复制路径。看板不传输视频，不启动队列，不改写草稿、清单或验收状态。
 
+## 先制作，再手动导入剪映
+
+Win DSH 上使用「帧序剪辑工作台（制作与导入）」。制作看板只运行本机配置好的任务，和「生产只读」分别启动。先在工作目录生成或核对工程包，确认时间轴和文件后，再点「导入剪映草稿」。导入会先显示项目和目标名称，取消不写入。已有同名草稿时保留按钮并禁用重复导入。
+
+- 新的 `recipe` 使用[生产任务配置](PRODUCTION.md)，执行启用的制作模块和打包，沿用语义回执核验、缓存与剪映进程检查。`register` 不在执行队列中，任务不会自动登记交付。需要在线补图时先单独完成。若合成提示剪映在运行，完全退出后点「继续制作」复用已完成的结果。
+- 已有 `source` 使用生成侧明文工程包，核对双份草稿、时间轴和引用素材摘要。此入口不重跑历史渲染。旧工作台的分期记录可沿用上文 `batches` 字段，用 `job` 绑定整批任务的 `id`。整批只导入一份。
+- DSH 也可用 `--prepare` 运行第一阶段。看板从同一进度目录更新，显示运行中的步骤、复用情况和错误。关闭页面后执行仍会继续。其他独立运行的旧脚本不会自动上报进度。
+- 「待导入」后，完全退出剪映。确认时复核准备版本、素材与目标冲突，备份 `root_meta_info.json`，复制工程和素材到新的草稿目录并登记。不会打开或停止剪映，也不替代人工验收。
+
+仓库外配置示例中 `recipe` 和 `source` 每项二选一。`registrar` 指向本机 kbcg 已部署的草稿登记脚本，其 SHA-256 用 `Get-FileHash` 核对。切换部署版本后需同步更新路径和摘要。
+
+```json
+{
+  "root": "F:/剪辑运行/制作进度",
+  "draft_root": "D:/JY/JianyingPro Drafts",
+  "root_meta": "C:/用户目录/AppData/Local/JianyingPro/User Data/Projects/com.lveditor.draft/root_meta_info.json",
+  "registrar": "F:/模块目录/脚本/p4j_登记草稿箱.py",
+  "registrar_sha256": "填入本机脚本的 SHA-256 小写十六进制摘要",
+  "jobs": [
+    {"id": "episode01", "title": "第一期", "recipe": "F:/任务/01/task.json", "target": "第一期终稿"},
+    {"id": "batch02", "title": "合并项目", "source": "F:/交付/工程包/draft_content.json", "target": "合并终稿"}
+  ]
+}
+```
+
+```powershell
+python -B -X utf8 scripts/studio_staging.py --config F:/剪辑运行/staging.json --open
+python -B -X utf8 scripts/studio_staging.py --config F:/剪辑运行/staging.json --prepare episode01
+```
+
 ## 单机启动
 
 准备好仓库外的[单期任务文件](PRODUCTION.md)，使用项目的 Python 3.12 环境。在仓库根目录运行以下 PowerShell 命令。安装依赖只需做一次。渲染所需的字体、Chrome、FFmpeg、Node 和音效库由节点提供。

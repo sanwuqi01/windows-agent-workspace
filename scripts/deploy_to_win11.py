@@ -27,6 +27,7 @@ CODE_DIRS = {
 }
 ASSETS = {
     "AGENTS.md", "README.md",
+    "studio/staging.html", "studio/staging.js", "studio/staging.css",
     "studio/readonly.html", "studio/readonly.js", "studio/readonly.css",
     "studio/index.html", "studio/studio.js", "studio/demo.js", "studio/studio.css",
     "themes/clinical-blue@1.0.0.json", "themes/editorial-dark@1.0.0.json",

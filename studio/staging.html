@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>帧序 · 制作与导入</title>
+    <link rel="stylesheet" href="studio.css" />
+    <link rel="stylesheet" href="readonly.css" />
+    <link rel="stylesheet" href="staging.css" />
+  </head>
+  <body>
+    <aside>
+      <div class="brand">
+        <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="9" fill="#202421" />
+          <path d="M6 8H14L9 24H5ZM17 8H26L23 15H15ZM14 18H22L20 24H12Z" fill="#c1f56f" />
+        </svg>
+        帧序 <b>STUDIO</b>
+      </div>
+      <nav aria-label="生产任务"></nav>
+      <div class="privacy">制作完成后等待手动导入<br />不会自动写入剪映草稿箱</div>
+    </aside>
+    <main>
+      <div class="top">
+        <div>
+          <b class="mode"><i class="on"></i> 制作与导入</b>
+          <em>/</em><span class="crumb">剪辑工作台</span>
+          <select aria-label="切换任务" id="picker"></select>
+        </div>
+        <div><span id="stamp"></span><button id="refresh">刷新数据</button></div>
+      </div>
+      <div class="wrap">
+        <div id="notice" role="status">正在读取本机交付清单和工程包…</div>
+        <div id="project"></div>
+      </div>
+    </main>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <dialog id="confirmImport">
+      <h2>导入剪映草稿</h2>
+      <p></p>
+      <div class="buttons">
+        <button id="dismiss">取消</button><button class="primary" id="commit">确认导入</button>
+      </div>
+    </dialog>
+    <script src="staging.js"></script>
+    <script src="readonly.js"></script>
+  </body>
+</html>

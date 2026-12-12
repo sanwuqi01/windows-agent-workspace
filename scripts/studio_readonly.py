@@ -40,17 +40,21 @@ class Reader(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content)
 
-    def do_GET(self):
+    def route(self):
         server = self.server
         if (self.headers.get("Host") != server.host or not self.path.startswith(server.prefix)
                 or self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site")):
-            return self.respond(404)
-        route = self.path[len(server.prefix):]
+            return None
+        return self.path[len(server.prefix):]
+
+    def do_GET(self):
+        server = self.server
+        route = self.route()
         if route in server.assets:
             self.respond(200, *server.assets[route])
-        elif route == "data":
+        elif route in server.readers:
             try:
-                data = studio_reader.snapshot(server.config)
+                data = server.readers[route]()
                 content = json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
             except studio_reader.READ_ERRORS:
                 return self.respond(500)
@@ -68,11 +72,14 @@ class Reader(BaseHTTPRequestHandler):
 
 
 class ReadOnlyServer(ThreadingHTTPServer):
+    handler = Reader
+
     def __init__(self, config):
         self.assets = {route: ((UI / name).read_bytes(), mime)
                        for route, (name, mime) in ASSETS.items()}
         self.config = config
-        super().__init__(("127.0.0.1", 0), Reader)
+        self.readers = {"data": lambda: studio_reader.snapshot(config)}
+        super().__init__(("127.0.0.1", 0), self.handler)
         self.host = "127.0.0.1:" + str(self.server_port)
         self.prefix = "/" + secrets.token_urlsafe(32) + "/"
         self.url = "http://" + self.host + self.prefix

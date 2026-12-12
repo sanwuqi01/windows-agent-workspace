@@ -1,0 +1,126 @@
+#stage {
+  padding: 17px 20px 14px;
+  margin-bottom: 18px;
+}
+.stageHead,
+.stageTitle,
+.checks,
+.checkStep,
+.stageNote {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.stageHead,
+.stageNote {
+  justify-content: space-between;
+}
+.stageHead p {
+  font-size: 12px;
+  margin-top: 5px;
+  word-break: break-all;
+}
+#stage small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.flag {
+  font-size: 12px;
+  color: #394f60;
+  background: #edf1f4;
+  border-radius: 6px;
+  padding: 3px 8px;
+}
+.flag.ready,
+.flag.imported {
+  background: #e5f4db;
+  color: #375e30;
+}
+.flag.failed,
+.stageNote.bad {
+  color: #ac402e;
+}
+.checks:not(:empty) {
+  margin: 15px 0;
+  gap: 15px 25px;
+  border-top: 1px solid var(--line);
+  padding-top: 13px;
+}
+.checks .checkStep {
+  background: none;
+  color: var(--ink);
+  gap: 9px;
+  flex-wrap: nowrap;
+  min-width: 105px;
+  max-width: 280px;
+}
+.checkStep > div {
+  min-width: 0;
+}
+.checkStep > span {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #eef0f2;
+  font-size: 12px;
+  flex: none;
+}
+.checkStep.done > span {
+  color: #2a5921;
+  background: #ddf4d5;
+}
+.checkStep.running > span {
+  color: #fff;
+  background: #3970ae;
+}
+.checkStep.failed > span {
+  color: #fff;
+  background: #b04f41;
+}
+.checkStep strong {
+  font-size: 13px;
+  font-weight: 550;
+}
+.checkStep small {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  max-width: 225px;
+}
+.stageNote {
+  color: #586570;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  margin-top: 10px;
+}
+#confirmImport {
+  padding: 24px;
+  max-width: min(420px, 93vw);
+}
+#confirmImport p {
+  margin: 14px 0 22px;
+}
+#confirmImport .buttons {
+  justify-content: flex-end;
+}
+@media (max-width: 600px) {
+  #stage {
+    padding: 14px;
+  }
+  .checks:not(:empty) {
+    gap: 13px;
+  }
+  .checkStep {
+    max-width: 100%;
+  }
+  .checkStep small {
+    max-width: 160px;
+  }
+  #stage .buttons button {
+    padding: 0 11px;
+  }
+}
