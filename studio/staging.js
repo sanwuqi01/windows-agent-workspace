@@ -102,7 +102,11 @@ window.studioStage = (() => {
       else if ($("#stage")) $("#stage").textContent = error;
     } finally {
       polling = false;
-      if (key) timer = setTimeout(poll, id !== key ? 0 : submitting || current?.busy ? 450 : 1800);
+      if (key)
+        timer = setTimeout(
+          poll,
+          id !== key || (!current && !error) ? 0 : submitting || current?.busy ? 450 : 1800,
+        );
     }
   }
   async function submit(action, id, revision) {
@@ -131,6 +135,12 @@ window.studioStage = (() => {
       poll();
     }
   }
+  // Edge may suspend timers while the app window is minimized.
+  function resumeProgress() {
+    if (key && !document.hidden) poll();
+  }
+  document.addEventListener("visibilitychange", resumeProgress);
+  window.addEventListener("focus", resumeProgress);
   document.querySelector("#dismiss").onclick = () => dialog.close();
   document.querySelector("#commit").onclick = () => {
     dialog.close();
