@@ -20,7 +20,7 @@
 | 筷子 AI 空镜与封面（仅走已登录 Edge CDP，先 `probe`） | `kuaizi-empty-shot\...\storyboard.mjs` & `generate.mjs`（`generate.mjs` 仅生产机 `F:\agent` 存在，本仓库未收录） | `kuaizi-empty-shot\WORKSPACE.md`（仅生产机 `F:\agent` 存在，本仓库未收录） |
 | 透明背景多方向重点词纯文字排版（`#FFF589` + 10种逐段差异动效 + 从容慢节奏 + 防裁切自适应） | `kinetic-typography\run.cmd` | `kinetic-typography\AGENT.md` · `kinetic-typography\tokens.json` |
 | 高级感通用文字动效音效库与剪映自动上轨（联动 `kinetic_manifest.json`，零手动贴音效） | `kinetic-sfx\run.cmd` | `kinetic-sfx\AGENT.md` · `kinetic-sfx\catalog.json` |
-| 腾讯混元 v3 口播图标（动态密度、空镜与重拍避让、跨期缓存、512px RGBA） | `hunyuan-icon-gen\run.cmd compile` → `inject --auto-generate --shared-cache` | `hunyuan-icon-gen\AGENT.md` · `hunyuan-icon-gen\tokens.json` |
+| 腾讯混元 v3.6 口播立体图标（保留物件本色与材质、定稿对时、避让、512px RGBA） | `hunyuan-icon-gen\run.cmd compile` → `inject --auto-generate --shared-cache` | `hunyuan-icon-gen\AGENT.md` · `hunyuan-icon-gen\tokens.json` |
 | 五段章节进度条透明 MOV，默认左侧当前章名、右侧五段短线（**严禁多期合并成一条**，每期独立对齐本期字幕生成 1 条分段铺轨） | `chapter-progress-bar\run.cmd` | `chapter-progress-bar\AGENT.md` |
 | 医生人名条，输出透明 RGBA PNG，铺独立轨 `render_index=11200`，用 `avoid_ranges` 联动图标避让 | `namebar\run.cmd` | `namebar\AGENT.md` |
 | 多层统一回填剪映、草稿结构校验、更新 `交付清单.json` | 回填与校验默认 `python scripts\pipeline_compose.py`（单层重跑可用各子模块 `AGENT.md` CLI 或 `scripts\draft_compose.py overlay` / `verify-draft`）；登记 `交付清单.json` 用 `python scripts\draft_compose.py ledger` | `scripts\README.md` |
@@ -36,7 +36,8 @@
 - 按回执的 `notes` 人工复听识别有分歧或有空档的片段。交付前用 `check-receipt` 核验通过的 `schema_version=2` 回执，复核各期 `cut_index`、`cut_id` 与证据绑定，并实时读取当前计划及各期磁盘证据、重算 SHA-256。旧版回执、期号缺失或不符、证据丢失或哈希变化时重新执行 `verify`。
 - 目录名 `talking-head-auot-cut` 为既有拼写，保留不改名。
 - 筷子空镜**唯一四段式**：`<口播原句压成一句>，<≤15字机制锚点>。生成合适的3D医学科普动画，画面里不要出现任何文字。`（写实空景改为 `写实摄影空镜`，并加 `画面里不要出现人物`；禁写镜头/打光/色调/画幅词；空镜零真人；新主题先试 1 条抽帧再放量）。
-- 需要口播图标时，Agent 通读本期完整 SRT，提炼具象实体并写 `icon_brief.json`。用 `run.cmd compile` 结合空镜、重拍时段校验动态密度和落点，由 `inject --auto-generate --shared-cache` 复用缓存或生图、去背，再铺入独立的「图标叠加」轨。
+- 需要口播图标时，Agent 通读本期完整 SRT，提炼具象实体并写 `icon_brief.json`。用 `free-windows --draft` 查空档原词，`compile --draft` 核对定稿字幕与重点词。每次只画一个清楚的实物，保留本色和材质，按人物留白固定一侧。有空镜、重拍、人名条或文字动效时省略该项，禁止挪到其他台词凑数。由 `inject --auto-generate --shared-cache` 复用缓存或生图、去背，再铺入独立的「图标叠加」轨。
+- 用户已授权工作台所需的混元生图直接走 Win 11 CloudBase，按任务数量执行，不再弹窗询问生图额度。制作时优先复用匹配的缓存。仅规划、预检或明确指定离线时不提交生图。
 - 旧版带背景 `code_shots` 代码动效已下架并从仓库移除；整期分镜仅规划筷子 AI 空镜（`kuaizi_shots`），详情见 `medical-motion\AGENT.md`。
 
 ## 3. 五条不可绕过红线

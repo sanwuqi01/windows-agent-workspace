@@ -1,6 +1,6 @@
 """Convert black-background (or white-background) Hunyuan generated icons into crisp RGBA transparent PNGs.
 
-Uses ffmpeg colorkey + soft alpha edge feathering (zero heavy ML dependencies, works identically on Mac & Win 11).
+FFmpeg keys the background. Pillow fits the subject and applies the selected finish.
 
 Usage:
   python remove_bg.py <input_image> <output_transparent.png> [--bg black|white] [--size 512]
@@ -19,9 +19,9 @@ from typing import Callable
 import zlib
 
 if __package__:
-    from .plan_icons import assert_external_path, publish_external_file
+    from .plan_icons import TOKENS, TRACK_DEFAULTS, assert_external_path, publish_external_file
 else:
-    from plan_icons import assert_external_path, publish_external_file
+    from plan_icons import TOKENS, TRACK_DEFAULTS, assert_external_path, publish_external_file
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 PNG_BIT_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
@@ -157,6 +157,193 @@ def find_ffmpeg() -> str:
     return _find_ffmpeg_cached(os.environ.get("FFMPEG_BIN"), os.environ.get("PATH"))
 
 
+def _screen_details(white, alpha) -> None:
+    """Add an earpiece and home bar only inside an empty, clearly outlined phone."""
+    from PIL import ImageDraw
+
+    mask = white.point(lambda a: 255 if a >= 128 else 0)
+    box = mask.getbbox()
+    if box is None:
+        return
+    x0, top, x1, bottom = box
+    height = bottom - top
+    if height < 64 or not .32 < (x1 - x0) / height < .85:
+        return
+    draw = ImageDraw.Draw(white)
+    for upper in (True, False):
+        row = round(top + height * (.16 if upper else .84))
+        sides = mask.crop((0, row, mask.width, row + 1)).getbbox()
+        if not sides:
+            continue
+        left, _, right, _ = sides
+        span = right - left
+        if not .35 < span / height < .72:
+            continue
+        # Sample the short edge at both ends of the proposed stroke, following its tilt.
+        half = round(span * (.15 if upper else .20))
+        cx = (left + right) // 2
+        mid = (top + bottom) // 2
+        cols = [mask.crop((x, 0, x + 1, mask.height)).getbbox() for x in (cx - half, cx + half)]
+        if not all(cols):
+            continue
+        y1, y2 = [col[1 if upper else 3] for col in cols]
+        if abs(y2 - y1) > .25 * (2 * half) or min(abs(y1 - mid), abs(y2 - mid)) < .39 * height:
+            continue
+        shift = round(height * (.083 if upper else -.074))
+        y1, y2 = y1 + shift, y2 + shift
+        pad = max(3, round(height * .024))
+        if alpha.crop((cx - half - pad, min(y1, y2) - pad,
+                       cx + half + pad, max(y1, y2) + pad)).getbbox():
+            continue
+        thickness = max(2, round(height * (.024 if upper else .010)))
+        draw.line((cx - half, y1, cx + half, y2), fill=255, width=thickness)
+        radius = thickness // 2
+        for x, y in ((cx - half, y1), (cx + half, y2)):
+            draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=255)
+
+
+def _envelope_folds(gold) -> None:
+    """Finish an open V-shaped envelope only when both lower panels are solid."""
+    from PIL import ImageDraw, ImageFilter
+
+    solid = gold.point(lambda a: 255 if a >= 140 else 0).filter(ImageFilter.MinFilter(7))
+    box = solid.getbbox()
+    if not box:
+        return
+    left, top, right, bottom = box
+    span = right - left
+    height = bottom - top
+    if span < gold.width * .32 or not .42 < height / span < .92:
+        return
+    # A notch in the middle and an unbroken, nearly straight bottom edge
+    # distinguish a blank envelope from one that already has fold lines.
+    edges = []
+    for frac in (.16, .35, .50, .65, .84):
+        x = round(left + frac * span)
+        col = solid.crop((x, 0, x + 1, solid.height))
+        run = col.getbbox()
+        if not run or col.histogram()[255] != run[3] - run[1]:
+            return
+        edges.append((x, run[1], run[3]))
+    a, b, c, d, e = edges
+    if (not a[1] < b[1] < c[1] > d[1] > e[1] or
+            c[1] - max(a[1], e[1]) < .16 * height or
+            max(abs(row[2] - c[2]) for row in edges) > .16 * height):
+        return
+    draw = ImageDraw.Draw(gold)
+    for outer, inner in ((a, b), (e, d)):
+        delta = outer[0] - inner[0]
+        x = outer[0] + round(.61 * delta)
+        y = outer[2] + round(.61 * (outer[2] - inner[2]))
+        draw.line((inner[0], inner[1] - 6, x, y), fill=0, width=max(3, round(span * .026)))
+
+
+def _kinetic_ink(subject, *, phone: bool):
+    """Recover flat white/yellow inks from the keyed JPEG and retain transparent counters."""
+    from PIL import Image, ImageChops, ImageFilter
+
+    palette = TOKENS["styles"]["kinetic_ink"]
+    red, green, blue, alpha = subject.split()
+    light = ImageChops.lighter(red, green)
+    coverage = ImageChops.lighter(light, blue).point(lambda v: (v - 20) * 255 / 219)
+    coverage = ImageChops.darker(coverage, alpha)
+    chroma = ImageChops.subtract(ImageChops.darker(red, green), blue)
+    # JPEG chroma fades before the silhouette. Extend the classification, never the coverage.
+    yellow = chroma.point(lambda v: (v - 32) * 255 / 36).filter(ImageFilter.MaxFilter(5))
+    gold = ImageChops.darker(coverage, yellow)
+    white = ImageChops.subtract(coverage, yellow)
+    if phone:
+        _screen_details(white, coverage)
+        _envelope_folds(gold)
+    # The thinnest white strokes would disappear when scaled for a phone screen.
+    width = max(1, round(subject.width / 256))
+    white = white.filter(ImageFilter.MaxFilter(2 * width + 1))
+    result = Image.new("RGBA", subject.size, palette["accent"])
+    result.putalpha(gold)
+    outlines = Image.new("RGBA", subject.size, palette["primary"])
+    outlines.putalpha(white)
+    result.alpha_composite(outlines)
+    return _with_shadow(result, radius=width * 1.5, strength=.42)
+
+
+def _with_shadow(image, *, radius: float, strength: float):
+    """Composite behind the silhouette, before adding the untouched provider mark."""
+    from PIL import Image, ImageFilter
+
+    shadow = Image.new("RGBA", image.size)
+    shade = image.getchannel("A").filter(ImageFilter.GaussianBlur(radius))
+    opacity = Image.new("L", image.size)
+    opacity.paste(shade.point(lambda v: v * strength), (0, round(radius)))
+    shadow.putalpha(opacity)
+    shadow.alpha_composite(image)
+    return shadow
+
+
+def _fit_subject(path: Path, size: int, *, ink_kind: str | None = None, shadow: bool = False) -> None:
+    """Fit the keyed subject once, keeping a detached provider mark in its original corner."""
+    from PIL import Image
+
+    with Image.open(path) as source:
+        image = source.convert("RGBA")
+    w, h = image.size
+    mask = image.getchannel("A").point(lambda a: 255 if a >= 96 else 0)
+    # The provider may include its mark at lower right. Only separate that corner
+    # when transparent gutters on both inner edges distinguish it from the object.
+    x, y = round(w * .76), round(h * .90)
+    corner = (x, y, w, h)
+    mark = None
+    if (mask.crop(corner).getbbox() and not mask.crop((x - 2, y, x + 2, h)).getbbox()
+            and not mask.crop((x, y - 2, w, y + 2)).getbbox()):
+        mark = image.crop(corner)
+        mark.thumbnail((max(1, round(size * .24)), max(1, round(size * .10))), Image.Resampling.LANCZOS)
+        mask.paste(0, corner)
+        image.paste((0, 0, 0, 0), corner)
+    box = mask.getbbox()
+    if box is None:
+        raise ValueError("图标去背后没有可见主体")
+    left, top, right, bottom = box
+    longest = max(right - left, bottom - top)
+    if longest < min(w, h) * .30 or mask.histogram()[255] < longest ** 2 * .10:
+        raise ValueError("图标主体过小或过于零散，请改用单一清晰物件")
+    if left == 0 or top == 0 or right == w or bottom == h:
+        raise ValueError("图标主体触边或背景未去净，请检查原图")
+    factor = size * TRACK_DEFAULTS["subject_fill"] / longest
+    # Keep the soft antialiased edge outside the measurement threshold.
+    subject = image.crop((left - 2, top - 2, right + 2, bottom + 2))
+    subject = subject.resize(tuple(max(1, round(v * factor)) for v in subject.size), Image.Resampling.LANCZOS)
+    result = Image.new("RGBA", (size, size))
+    result.paste(subject, ((size - subject.width) // 2, (size - subject.height) // 2))
+    if ink_kind:
+        result = _kinetic_ink(result, phone=ink_kind == "sms_phone")
+    elif shadow:
+        result = _with_shadow(result, radius=size / 100, strength=.29)
+    if mark is not None:
+        result.alpha_composite(mark, dest=(size - mark.width, size - mark.height))
+    result.save(path, format="PNG")
+
+
+def _black_threshold(path: Path) -> float:
+    """Match the near-black JPEG backdrop while keeping dark material shading opaque."""
+    from PIL import Image
+
+    with Image.open(path) as original:
+        w, h = original.size
+        # Omit the lower edge where the provider's mark can change the sample.
+        band = max(1, min(w, h) // 50)
+        edges = [(0, 0, w, band), (0, 0, band, h * 4 // 5), (w - band, 0, w, h * 4 // 5)]
+        histogram = [0] * 256
+        for region in edges:
+            counts = original.crop(region).convert("L").histogram()
+            histogram = [total + count for total, count in zip(histogram, counts)]
+    remaining = sum(histogram) * .99
+    for level, count in enumerate(histogram):
+        remaining -= count
+        if remaining <= 0:
+            # Leave non-black backgrounds to the existing fit/edge validation.
+            return min(.14, max(.045, (level + 4) / 255))
+    return .12
+
+
 def key_icon_to_transparent_png(
     input_path: Path,
     output_path: Path,
@@ -165,6 +352,9 @@ def key_icon_to_transparent_png(
     size: int = 512,
     similarity: float = 0.12,
     blend: float = 0.08,
+    fit_subject: bool = False,
+    ink_kind: str | None = None,
+    object_color: bool = False,
 ) -> Path:
     _assert_no_symlink_path(input_path)
     _assert_no_symlink_path(output_path)
@@ -182,16 +372,27 @@ def key_icon_to_transparent_png(
         _validate_png(input_path, lambda reason: ValueError(f"无效源 PNG：{input_path}（{reason}）"))
     key_hex = "0x000000" if bg == "black" else "0xFFFFFF"
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    if object_color and bg == "black":
+        from PIL import UnidentifiedImageError
+        try:
+            similarity, blend = _black_threshold(input_path), .035
+        except UnidentifiedImageError:
+            # FFmpeg remains the decoder for formats Pillow does not recognize.
+            pass
+    fit_subject = fit_subject or ink_kind is not None or object_color
+    scale = "1024:1024:force_original_aspect_ratio=decrease" if fit_subject else f"{size}:{size}"
     vf = (
         f"format=rgba,"
-        f"colorkey={key_hex}:{similarity:.2f}:{blend:.2f},"
-        f"scale={size}:{size}:flags=lanczos"
+        f"colorkey={key_hex}:{similarity:.4f}:{blend:.4f},"
+        f"scale={scale}:flags=lanczos"
     )
     def render(staged: Path) -> None:
         subprocess.run([
             find_ffmpeg(), "-y", "-i", str(input_path), "-vf", vf,
             "-frames:v", "1", "-c:v", "png", "-pix_fmt", "rgba", "-f", "image2", str(staged),
         ], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if fit_subject:
+            _fit_subject(staged, size, ink_kind=ink_kind, shadow=object_color)
         validate_rgba_png(staged, (size, size))
 
     publish_external_file(output_path, render, path_error=path_error)
@@ -204,8 +405,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("output_png", type=Path)
     parser.add_argument("--bg", choices=("black", "white"), default="black")
     parser.add_argument("--size", type=int, default=512)
+    parser.add_argument("--fit-subject", action="store_true", help="按可见主体等比居中，保留右下角标")
     args = parser.parse_args(argv)
-    out = key_icon_to_transparent_png(args.input_image, args.output_png, bg=args.bg, size=args.size)
+    out = key_icon_to_transparent_png(args.input_image, args.output_png, bg=args.bg, size=args.size,
+                                      fit_subject=args.fit_subject)
     print(f"ICON_ALPHA_OK: {out}")
     return 0
 

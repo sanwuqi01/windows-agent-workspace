@@ -1,4 +1,4 @@
-"""Mode 2: Download/alpha-key Hunyuan 3D icons into an external episode cache and inject a
+"""Mode 2: Download/alpha-key Hunyuan artwork into an external episode cache and inject a
 standalone editable `图标叠加` track into an unencrypted Jianying draft_content.json.
 
 - Zero files written into the git repository (hard path guard).
@@ -37,7 +37,7 @@ if __package__:
     from .plan_icons import (
         DEFAULT_MIN_GAP_S, DEFAULT_SCALE, DEFAULT_TAIL_GUARD_S, SAFE_CORNERS, TOKENS, TRACK_DEFAULTS, US_PER_SECOND,
         _compute_free_windows_us, _format_us, _max_fittable, _number, _seconds, _timed_ranges, _to_us, _usable_seconds,
-        check_avoid_ranges, compute_density_bounds,
+        check_avoid_ranges, compute_density_bounds, check_caption, check_scale, draft_captions, DEFAULT_CORNER,
         read_plan_json, validate_placements, validated_concept_id,
         EXCLUDED_RUNTIME_TOP_DIRS as EXCLUDED_RUNTIME_TOP_DIRS,
         assert_external_path as _assert_outside_repo,
@@ -48,7 +48,7 @@ else:
     from plan_icons import (
         DEFAULT_MIN_GAP_S, DEFAULT_SCALE, DEFAULT_TAIL_GUARD_S, SAFE_CORNERS, TOKENS, TRACK_DEFAULTS, US_PER_SECOND,
         _compute_free_windows_us, _format_us, _max_fittable, _number, _seconds, _timed_ranges, _to_us, _usable_seconds,
-        check_avoid_ranges, compute_density_bounds,
+        check_avoid_ranges, compute_density_bounds, check_caption, check_scale, draft_captions, DEFAULT_CORNER,
         read_plan_json, validate_placements, validated_concept_id,
         EXCLUDED_RUNTIME_TOP_DIRS as EXCLUDED_RUNTIME_TOP_DIRS,
         assert_external_path as _assert_outside_repo,
@@ -194,6 +194,7 @@ class IconAsset:
     local: Path
     shared: Path | None
     cached: Path | None
+    style: str
 
     @property
     def alpha_path(self) -> Path:
@@ -218,7 +219,8 @@ def _prepare_asset(
     request = item.get("cloudbase_request", {})
     if not isinstance(request, dict):
         raise ValueError(f"{concept}.cloudbase_request 必须是对象")
-    style = _trimmed_text(item.get("style_id", plan.get("style_id", TOKENS["default_style"])), f"{concept}.style_id")
+    # Unversioned plans may carry pre-existing, custom prompts and keyed sources.
+    style = _trimmed_text(item.get("style_id", plan.get("style_id", "frosted_3d")), f"{concept}.style_id")
     model = _trimmed_text(request.get("model", item.get("model", plan.get("model", TOKENS["model"]))), f"{concept}.model")
     size = _trimmed_text(request.get("size", item.get("size", TOKENS["size"])), f"{concept}.size")
     seed = request.get("seed", item.get("seed"))
@@ -245,7 +247,7 @@ def _prepare_asset(
         _assert_no_symlink_path(source_path)
         if transparent and source_path.suffix.lower() == ".png":
             validate_rgba_png(source_path)
-            return IconAsset(concept, prompt, source, transparent, background, size, seed, local, shared, source_path)
+            return IconAsset(concept, prompt, source, transparent, background, size, seed, local, shared, source_path, style)
 
     cached = None
     for candidate in candidates:
@@ -267,7 +269,7 @@ def _prepare_asset(
             raise ValueError(f"图标项缺少可用缓存或 source（也可启用 --auto-generate + prompt）：{concept}")
         if not source:
             validated_concept_id(concept, "生图项")
-    return IconAsset(concept, prompt, source, transparent, background, size, seed, local, shared, cached)
+    return IconAsset(concept, prompt, source, transparent, background, size, seed, local, shared, cached, style)
 
 
 def _publish_alpha_copy(source: Path, target: Path) -> None:
@@ -314,7 +316,14 @@ def _stage_alpha_icon(
     if asset.transparent and Path(source.split("?", 1)[0]).suffix.lower() == ".png":
         shutil.copyfile(raw_path, staged_alpha)
     else:
-        key_icon_to_transparent_png(raw_path, staged_alpha, bg=asset.background)
+        ink_kind = None
+        if asset.style == "kinetic_ink" and asset.background == "black":
+            ink_kind = "sms_phone" if "手机" in asset.prompt and "信封" in asset.prompt else "object"
+        color = asset.style == "object_color"
+        key_icon_to_transparent_png(
+            raw_path, staged_alpha, bg=asset.background, fit_subject=color or asset.style == "clinical_3d",
+            ink_kind=ink_kind, object_color=color,
+        )
     validate_rgba_png(staged_alpha)
     return staged_alpha, response
 
@@ -505,7 +514,7 @@ def generate_icons_via_http(
             "already_transparent": True, "cached": asset.cached is not None or (not asset.source and not response),
         }
         if response:
-            result.update(style=response.get("style", "frosted_3d"), fileID=response.get("fileID", ""),
+            result.update(style=asset.style, fileID=response.get("fileID", ""),
                           tempFileURL=response["tempFileURL"])
         results.append(result)
     return {"provider": "cloudbase_http", "count": len(results), "icons": results}
@@ -747,6 +756,7 @@ def _prepare_icon_injection(
             max_count = reported_max
 
     valid = validate_placements(items, duration_s=duration, min_gap_s=min_gap, max_count=max_count, strict=strict)
+    cues = draft_captions(draft) if strict and valid else []
     prepared = []
     for placement in valid:
         item = placement.item
@@ -757,15 +767,17 @@ def _prepare_icon_injection(
                     f"{item.get('concept_id')} 与草稿视觉占位轨「{track_name}」"
                     f" {_format_us(start)}–{_format_us(end)}s 重叠"
                 )
-        corner = item.get("corner", "top_right")
+        if strict and (cues or placements.get("caption_basis") == "draft"
+                       or (item.get("keyword") and placements.get("caption_basis") != "srt")):
+            check_caption(placement, cues)
+        corner = item.get("corner", DEFAULT_CORNER)
         if not isinstance(corner, str) or corner not in SAFE_CORNERS:
             raise ValueError(f"无效角位 {corner}（可选：{sorted(SAFE_CORNERS)}）")
         scale = item.get("scale", DEFAULT_SCALE)
         if not strict and isinstance(scale, str):
             scale = float(scale)
         scale = _number(scale, "scale")
-        if scale <= 0:
-            raise ValueError(f"无效 scale：{scale}")
+        check_scale(corner, scale)
         asset = _prepare_asset(item, placements, cache_dir, shared_cache, can_generate, strict=strict)
         prepared.append((placement, corner, scale, asset))
 

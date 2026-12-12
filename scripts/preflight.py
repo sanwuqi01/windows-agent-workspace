@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from importlib import import_module
 import os
 from pathlib import Path
 import shutil
@@ -11,8 +12,10 @@ import tempfile
 
 if __package__:
     from . import production as prod, timeline, verify_cut_semantics
+    from .pipeline_compose import _step_modules
 else:
     import production as prod, timeline, verify_cut_semantics
+    from pipeline_compose import _step_modules
 
 
 def capabilities(root):
@@ -82,6 +85,7 @@ def _plan(db, plan, old, workspace, tables, force, locked):
         if font and compose.get("subtitle_style", True):
             check("字幕字体", "ok" if Path(font).is_file() else "review", font)
     estimated_icons = 0
+    icon_plan = None
     for name in plan["order"]:
         params = selected[name]
         deps = plan["dependencies"][name]
@@ -99,8 +103,18 @@ def _plan(db, plan, old, workspace, tables, force, locked):
                 result = prod.draft_compose.verify_draft(params["draft"])
                 if not result["ok"]:
                     raise ValueError("、".join(result["problems"]))
-            if name == "icons" and selected.get("compose", {}).get("icon_auto_generate"):
-                estimated_icons = len(prod.read(params["brief"])["items"])
+            if name == "icons":
+                with _step_modules() as namespace:
+                    planner = import_module(f"{namespace}.hunyuan-icon-gen.plan_icons")
+                    options = {f"{key}_s": params[key] for key in ("min_gap", "tail_guard") if key in params}
+                    if "avoid_ranges" in params:
+                        options["avoid_ranges"] = planner.read_plan_json(Path(params["avoid_ranges"]))
+                    if "roughcut" in selected:
+                        options["draft"] = prod.read(selected["roughcut"]["draft"])
+                        options["srt"] = Path(selected["roughcut"]["srt"])
+                    icon_plan = planner.compile_icon_brief(planner.read_plan_json(Path(params["brief"])), **options)
+                if selected.get("compose", {}).get("icon_auto_generate"):
+                    estimated_icons = len(icon_plan["items"])
             if name == "sfx" and "sfx_root" not in params:
                 check("音效库", "review", "按动效清单核对节点默认音效库")
             if name == "register" and name != force:
@@ -138,6 +152,7 @@ def _plan(db, plan, old, workspace, tables, force, locked):
         try:
             report = timeline.analyze(prod.read(selected["roughcut"]["draft"]),
                                       empty_shots=selected.get("shots", {}).get("clips"),
+                                      icon_placements=icon_plan,
                                       theme=plan.get("theme"))
             if not report["ok"]:
                 check("时间轴", "block", [r for r in report["issues"] if r["severity"] == "block"])

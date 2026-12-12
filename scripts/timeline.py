@@ -83,7 +83,7 @@ def _icon_bounds(item, canvas, *, segment: bool):
         x, y = (x + 1) * width / 2, (0.5 - y) * height
     else:
         defaults = _icon_defaults()
-        center = defaults["safe_corners"].get(item.get("corner", "top_right"))
+        center = defaults["safe_corners"].get(item.get("corner", defaults["default_corner"]))
         scale = item.get("scale", defaults["default_scale"])
         if center is None or type(scale) not in (int, float) or not math.isfinite(scale):
             return None
@@ -275,7 +275,7 @@ def analyze(draft: dict, *, duration_us: int | None = None, empty_shots=None, ch
             return
         range_id = f"{track_id}:{index}"
         placement = metadata.get(kind, (None, {}))[1].get((start, end), {}) if source == "draft" else row
-        media_label = (row.get("label") or row.get("name") or placement.get("label")
+        media_label = (row.get("label") or row.get("name") or placement.get("label") or placement.get("keyword")
                        or placement.get("concept_id") or placement.get("subtitle_ref") or placement.get("id"))
         if not media_label and kind in {"subtitles", "highlights"} and isinstance(row.get("material_id"), str):
             media_label = captions.get(row["material_id"])
@@ -403,13 +403,18 @@ def analyze(draft: dict, *, duration_us: int | None = None, empty_shots=None, ch
         for row in grouped[kind]:
             rect = row.get("rect")
             if rect and _intersects_rect(rect, safe_rect):
-                issue("review", "subtitle_safe_zone", f"{LABELS[kind]}画面范围进入字幕安全区", row,
+                issue("block" if kind == "icons" else "review", "subtitle_safe_zone",
+                      f"{LABELS[kind]}画面范围进入字幕安全区", row,
                       span=(row["start_us"], row["end_us"]))
     for row in grouped["subtitles"]:
         rect = row.get("rect")
         if rect and (rect[0] < safe_rect[0] or rect[1] < safe_rect[1] or rect[2] > safe_rect[2] or rect[3] > safe_rect[3]):
             issue("review", "subtitle_outside_safe_zone", "字幕画面范围超出字幕安全区", row,
                   span=(row["start_us"], row["end_us"]))
+    for kind in ("subtitles", "highlights"):
+        for icon, caption, start, end in _overlaps(grouped["icons"], grouped[kind]):
+            if icon.get("rect") and caption.get("rect") and _intersects_rect(icon["rect"], caption["rect"]):
+                issue("block", "icon_caption_overlap", f"图标遮挡{LABELS[kind]}", icon, caption, span=(start, end))
 
     if grouped["voice"]:
         for start, end in _gaps(grouped["voice"], duration):

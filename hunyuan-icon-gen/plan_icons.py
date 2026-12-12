@@ -12,13 +12,15 @@ import re
 import sys
 import tempfile
 from typing import Any, Callable
+import unicodedata
 
 MODULE_DIR = Path(__file__).resolve().parent
 TOKENS = json.loads((MODULE_DIR / "tokens.json").read_text(encoding="utf-8"))
 TRACK_DEFAULTS = TOKENS["jianying_track_defaults"]
 SAFE_CORNERS = TRACK_DEFAULTS["safe_corners"]
 DEFAULT_SCALE = float(TRACK_DEFAULTS["default_scale"])
-STYLE_ID = "frosted_3d"
+DEFAULT_CORNER = TRACK_DEFAULTS["default_corner"]
+STYLE_ID = TOKENS["default_style"]
 DEFAULT_SEED = 20261207
 _OMITTED = object()
 US_PER_SECOND = 1_000_000
@@ -66,15 +68,45 @@ def publish_external_file(
 
 # Deterministic medical & lifestyle icon concept dictionary (keyword triggers -> concrete visual object)
 CONCEPT_RULES: list[tuple[str, tuple[str, ...], str, str]] = [
-    ("folic_capsule", ("叶酸", "胶囊", "维生素", "药片", "活性叶酸"), "一颗精致半透明奶油暖金色与纯白双色医学营养胶囊", "营养补充"),
-    ("calendar_months", ("提前", "三个月", "备孕", "孕前", "周期", "四到六周"), "极简高级感翻页日历图标配柔和暖金色时间标记", "时间周期"),
-    ("neural_embryo", ("神经管", "胎儿", "宝宝", "早产", "发育"), "极简柔和暖金色与纯白发光胚胎保护光环抽象医学图标", "母婴发育"),
-    ("dosage_scale", ("毫克", "微克", "标准量", "超量", "过量", "剂量", "mg", "μg"), "极简精密医学滴管与克制剂量刻度天平图标", "精准剂量"),
-    ("metabolism_cell", ("代谢", "吸收", "障碍", "细胞", "血液"), "极简半透明磨砂玻璃质感双螺旋与健康细胞微光图标", "代谢机制"),
-    ("shield_check", ("避雷", "注意", "保险", "风险", "安全", "防护"), "极简半透明纯白与奶油暖金医学防护盾牌图标", "安全防护"),
-    ("clinic_report", ("检查", "报告", "化验", "诊断", "医院"), "极简磨砂玻璃质感体检报告单与暖金微光听诊器图标", "临床检查"),
-    ("face_contour", ("颧骨", "太阳穴", "法令纹", "苹果肌", "面部", "韧带"), "极简细线条面部美学黄金比例轮廓微光图标", "美学轮廓"),
+    ("folic_capsule", ("叶酸", "胶囊", "药片"), "一颗白色与橙色相接的营养胶囊", "营养补充"),
+    ("calendar_months", ("日历", "复查", "预约"), "一本蓝色双环台历，日期栏只有一个橙色圆点", "日期提醒"),
+    ("clinic_report", ("检查报告", "报告单", "化验单", "诊断书"), "一张夹在蓝色夹板上的白色检查报告单", "临床检查"),
+    ("insurance_card", ("社保卡", "医保卡"), "一张横向蓝色社保卡，左侧嵌金色芯片", "就医材料"),
+    ("sms_phone", ("短信", "手机提醒"), "一部竖向蓝色智能手机，浅色屏幕右上紧贴一枚橙色信封，信封封口清晰", "短信提醒"),
+    ("clinic_stamp", ("盖章", "公章"), "一枚红色圆柄办公印章，圆形印面朝下", "手续办理"),
+    ("salmon", ("三文鱼",), "一片橙粉色三文鱼切片，弧状白色纹理清晰", "饮食"),
+    ("ginger", ("生姜",), "一块浅黄色鲜姜，露出一处平整切面", "饮食"),
 ]
+
+# Specify an object's own materials and the detail that should read at thumbnail scale.
+COLOR_SUBJECTS = {
+    "folic_capsule": "一颗斜放的硬胶囊，乳白色胶囊帽套在浅青绿色囊身上，接缝有一圈细窄的凸起，表面有细长柔光",
+    "calendar_months": "一本翻页台历，砖红色顶边，银色双环扣，米白纸页轻轻卷起一角，浅灰日期方格中一格被红圈标记",
+    "clinic_report": "一块墨绿色检查报告夹板，顶端是拉丝银色夹扣，白纸上有一条清晰的蓝绿色折线和几道浅灰横线",
+    "insurance_card": "一张横放的浅蓝色医保卡，深蓝防伪波纹，左侧嵌入分区清楚的金属芯片，右侧浅色人像剪影",
+    "sms_phone": "蓝灰色金属边框智能手机向左微倾，青蓝渐变屏幕上有白色消息气泡。一只珊瑚橙色立体信封压在屏幕右下方，宽度与手机相当，纸张翻盖和折缝清晰",
+    "clinic_stamp": "一枚朱红色圆柄公章，树脂手柄有柔亮反光，短银色连接环下方露出深红色橡胶印面",
+    "salmon": "一块厚切三文鱼，鲜橙粉色切面有弯曲的乳白脂肪纹，侧面保留一条银灰鱼皮，湿润细腻",
+    "ginger": "一块有自然分叉的鲜姜，浅棕色姜皮上有细短生长纹，向前露出淡黄色的湿润切面和纤维",
+}
+
+# Older plans can still opt into the cutout treatment.
+INK_SUBJECTS = {
+    "folic_capsule": "一颗斜放的长胶囊，左半白色空心轮廓，右半浅柠檬黄实色，中缝清晰",
+    "calendar_months": "一页白色双环台历，内部镂空，日期用简洁方格表示，只有一个格子涂实浅柠檬黄",
+    "clinic_report": "白色轮廓的竖向检查报告夹，顶端夹扣，一道醒目的浅柠檬黄心电折线横穿中部",
+    "insurance_card": "一张横向医保卡，白色空心外轮廓，左侧为一块浅柠檬黄芯片，芯片刻有分区切线",
+    "sms_phone": "一部竖向智能手机，白色空心轮廓，纯黑屏幕。一只浅柠檬黄实心大信封从屏幕中央向右探出，宽度略大于手机，黑色V形折缝清晰，信封右上两笔白色短提示线",
+    "clinic_stamp": "一枚竖直办公印章，圆柄为白色轮廓，宽大的印面为浅柠檬黄实色，底部有一条清晰切缝",
+    "salmon": "一片三文鱼排，弯月形浅柠檬黄鱼肉，白色弧形脂肪纹与外沿，切面朝前",
+    "ginger": "一块分叉的鲜姜，白色外轮廓和短纹理，前端一处椭圆形切面为浅柠檬黄实色",
+}
+
+
+def _subject(concept_id: str, original: str, style_id: str) -> str:
+    if style_id == "object_color":
+        return COLOR_SUBJECTS.get(concept_id, original)
+    return INK_SUBJECTS.get(concept_id, original) if style_id == "kinetic_ink" else original
 
 
 def _extract_plain_text(path: Path) -> str:
@@ -104,6 +136,10 @@ def build_prompt(visual_subject: str, style_id: str | None = None) -> str:
     styles = TOKENS["styles"]
     if sid not in styles:
         raise ValueError(f"不支持的图标风格：{sid}（可选：{sorted(styles)}）")
+    if sid in ("object_color", "clinical_3d", "kinetic_ink") and re.search(
+        r"磨砂玻璃|光球|光核|光环|光晕|光柱|光雾|光点|几何体|分子球|立方体|漂浮|悬浮|台阶|分屏|拼贴|九宫格", visual_subject
+    ):
+        raise ValueError(f"visual_subject 请直接描述台词里的实物，去掉抽象替身和装饰：{visual_subject}")
     style = styles[sid]["aesthetic"]
     return f"{visual_subject}。{style}。"
 
@@ -166,6 +202,85 @@ class Placement:
     item: dict[str, Any]
     start_us: int
     end_us: int
+
+
+def _words(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
+
+
+def draft_captions(draft: dict) -> list[tuple[int, int, str]]:
+    """Use final, cut-relative text, including words moved out of subtitles into highlights."""
+    labels = {}
+    for row in draft.get("materials", {}).get("texts", []):
+        content = row.get("content", "")
+        if isinstance(content, str) and content.lstrip().startswith("{"):
+            try:
+                content = json.loads(content)
+            except ValueError:
+                continue
+        if isinstance(content, dict):
+            content = content.get("text", "")
+        if row.get("id") and isinstance(content, str) and _words(content):
+            labels[row["id"]] = content
+    cues = []
+    text_tracks = [t for t in draft.get("tracks", []) if t.get("type") == "text" and t.get("visible") is not False]
+    named = [t for t in text_tracks if re.search("字幕|重点|subtitle|caption|highlight", str(t.get("name")), re.I)]
+    for track in named or text_tracks:
+        for seg in track.get("segments", []):
+            timer = seg.get("target_timerange") or {}
+            start, length = timer.get("start"), timer.get("duration")
+            text = labels.get(seg.get("material_id"))
+            if (text and seg.get("visible") is not False and type(start) is int
+                    and type(length) is int and start >= 0 and length > 0):
+                cues.append((start, start + length, text))
+    return sorted(cues)
+
+
+def check_caption(placement: Placement, cues: list[tuple[int, int, str]] | None) -> None:
+    item = placement.item
+    ref = item.get("subtitle_ref", "")
+    keyword = item.get("keyword", ref)
+    if (not isinstance(keyword, str) or not _words(keyword) or not isinstance(ref, str)
+            or (ref and _words(keyword) not in _words(ref))):
+        raise ValueError(f"{item['concept_id']} 需要字幕原词 keyword，须与 subtitle_ref 一致")
+    if cues is None:
+        return
+    start = placement.start_us
+    # Allow a short lead-in but don't accept a flash at the outgoing cue boundary.
+    active = [text for left, right, text in cues
+              if left <= start + 300_000 and min(right, placement.end_us) - max(left, start) >= 200_000]
+    if not any(_words(keyword) in _words(text) for text in active):
+        raise ValueError(f"{item['concept_id']} 在 {_format_us(start)}s 未命中字幕原词「{keyword}」，"
+                         f"本处字幕「{' / '.join(active) or '无'}」。核对定稿时码，无合适空档则省略")
+
+
+def _read_draft(path: Path) -> dict:
+    raw = path.read_bytes()
+    if not raw.startswith(b"{"):
+        raise ValueError(f"需要明文草稿：{path}")
+    return json.loads(raw)
+
+
+def _srt_captions(path: Path) -> list[tuple[int, int, str]]:
+    # Use the workbench's existing SRT parser even when invoked through run.cmd.
+    if __package__ and "." in __package__:
+        from ..scripts.asr_audit import parse_srt
+    else:
+        sys.path.insert(0, str(MODULE_DIR.parent))
+        try:
+            from scripts.asr_audit import parse_srt
+        finally:
+            sys.path.pop(0)
+    return [(round(c.start * US_PER_SECOND), round(c.end * US_PER_SECOND), c.text)
+            for c in parse_srt(path.read_text(encoding="utf-8-sig")) if _words(c.text)]
+
+
+def check_scale(corner: str, scale: float) -> None:
+    # Keep the full square, including the provider mark, inside the portrait frame.
+    center = SAFE_CORNERS[corner]
+    x, y = center["x_px"], center["y_px"]
+    if scale <= 0 or scale * 540 > min(x - 16, 1080 - x - 16, y - 120, 1920 * .72 - y):
+        raise ValueError(f"{corner} 的 scale={scale} 超出图标安全区，请避开画边、章节条和字幕")
 
 
 def validate_placements(
@@ -417,6 +532,8 @@ def _normalize_avoid_inputs(data: Any) -> list[tuple[int, int, str]]:
 def compile_icon_brief(
     brief: dict[str, Any],
     *,
+    draft: dict | None = None,
+    srt: Path | None = None,
     avoid_ranges: Any = _OMITTED,
     kinetic_manifest: Any = _OMITTED,
     min_gap_s: Decimal | float = DEFAULT_MIN_GAP_S,
@@ -427,6 +544,9 @@ def compile_icon_brief(
 ) -> dict[str, Any]:
     if not isinstance(brief, dict):
         raise ValueError("icon_brief 必须是 JSON 对象")
+    style_id = brief.get("style_id", STYLE_ID)
+    if not isinstance(style_id, str) or style_id not in TOKENS["styles"]:
+        raise ValueError(f"不支持的图标风格：{style_id}")
     episode_id = brief.get("episode_id")
     if not isinstance(episode_id, str) or not episode_id.strip():
         raise ValueError("episode_id 必须是非空字符串")
@@ -452,6 +572,15 @@ def compile_icon_brief(
     windows_us = _compute_free_windows_us(duration_us, hard_avoid_us, tail_guard_us=tail_guard_us)
     usable = _usable_seconds(windows_us)
     min_count, max_count = compute_density_bounds(usable, _max_fittable(windows_us, min_gap_us))
+    cues = draft_captions(draft) if draft is not None else []
+    basis = "draft" if cues else None
+    if not cues and items and srt is not None:
+        cues = _srt_captions(srt)
+        basis = "srt"
+    if (draft is not None or srt is not None) and items and not cues:
+        raise ValueError("图标编排缺少定稿字幕或重点词时码，请检查口播母稿和 SRT")
+    if (draft is not None or srt is not None) and not strict_density:
+        min_count = 0  # A quiet passage need not have an illustration.
     # Preserve the decimal episode duration for the compatibility summary.
     with localcontext() as ctx:
         ctx.prec = MAX_SECONDS_PRECISION + 12
@@ -470,27 +599,33 @@ def compile_icon_brief(
         warnings.append(warning)
         density_status = "below_minimum"
 
-    default_corners = ("top_right", "top_left")
-    next_corner = 0
+    default_corner = brief.get("corner", DEFAULT_CORNER)
+    if not isinstance(default_corner, str) or default_corner not in SAFE_CORNERS:
+        raise ValueError("icon_brief.corner 不是安全角位")
     for index, placement in enumerate(valid):
         item = placement.item
         concept = item["concept_id"]
         subject = item.get("visual_subject")
+        keyword = item.get("keyword")
+        if "keyword" in item:
+            if not isinstance(keyword, str) or not _words(keyword):
+                raise ValueError(f"{concept} 的 keyword 必须是字幕原词")
+            if subject is None:
+                subject = next((_subject(cid, obj, style_id) for cid, words, obj, _ in CONCEPT_RULES
+                                if keyword in words), None)
         if not isinstance(subject, str) or not 4 <= len(subject.strip()) <= 80:
             raise ValueError(f"{concept} 的 visual_subject 必须是 4–80 字的字符串")
-        subtitle = item.get("subtitle_ref", "")
+        subtitle = item.get("subtitle_ref", keyword or "")
         if not isinstance(subtitle, str):
             raise ValueError(f"{concept} 的 subtitle_ref 必须是字符串")
 
-        corner = item.get("corner")
-        if "corner" in item and (not isinstance(corner, str) or corner not in SAFE_CORNERS):
+        if cues or keyword is not None:
+            check_caption(placement, cues or None)
+        corner = item.get("corner", default_corner)
+        if not isinstance(corner, str) or corner not in SAFE_CORNERS:
             raise ValueError(f"{concept} 的 corner 必须属于安全角位 {', '.join(SAFE_CORNERS)}")
         scale = _number(item.get("scale", DEFAULT_SCALE), f"{concept}.scale")
-        if scale <= 0:
-            raise ValueError(f"{concept} 的 scale 必须大于 0")
-        if corner is None:
-            corner = default_corners[next_corner]
-            next_corner = 1 - next_corner
+        check_scale(corner, scale)
         check_avoid_ranges(placement, avoid_us)
         if not allow_kinetic_overlap:
             check_avoid_ranges(placement, [
@@ -509,7 +644,8 @@ def compile_icon_brief(
             "concept_id": concept,
             "visual_subject": subject.strip(),
             "subtitle_ref": subtitle,
-            "prompt": build_prompt(subject.strip(), STYLE_ID),
+            **({"keyword": keyword.strip()} if keyword is not None else {}),
+            "prompt": build_prompt(subject.strip(), style_id),
             "size": TOKENS["size"],
             "start_s": placement.start_us / US_PER_SECOND,
             "duration_s": (placement.end_us - placement.start_us) / US_PER_SECOND,
@@ -521,8 +657,9 @@ def compile_icon_brief(
 
     return {
         "schema_version": 3,
+        **({"caption_basis": basis} if basis else {}),
         "episode_id": episode_id.strip(),
-        "style_id": STYLE_ID,
+        "style_id": style_id,
         "model": TOKENS["model"],
         "pacing_summary": {
             "duration_s": float(duration),
@@ -564,12 +701,13 @@ def plan_icons_from_text(
     lowered = text.lower()
     picked: list[dict[str, Any]] = []
     matched_concepts = 0
-    for concept_id, keywords, visual_subject, category in CONCEPT_RULES:
+    for concept_id, keywords, original, category in CONCEPT_RULES:
         hits = [kw for kw in keywords if kw.lower() in lowered]
         if not hits:
             continue
         matched_concepts += 1
         for sid in styles_to_use:
+            visual_subject = _subject(concept_id, original, sid)
             prompt = build_prompt(visual_subject, sid)
             seed = base_seed + len(picked)
             style_meta = TOKENS["styles"][sid]
@@ -638,6 +776,8 @@ def compile_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="编译 Agent 图标提案，校验动态密度、冷却间隔和避障时段")
     parser.add_argument("brief_json", type=Path, help="Agent 根据本期完整 SRT 提炼的 icon_brief.json")
     parser.add_argument("output_json", type=Path, help="外部 icon_placements.json（用 '-' 输出到 stdout）")
+    parser.add_argument("--draft", type=Path, help="核对定稿字幕和重点词的实际时码")
+    parser.add_argument("--srt", type=Path, help="仅在缺少草稿字幕时读取本期定稿 SRT")
     parser.add_argument("--avoid-ranges", type=Path, action="append", help="AI 空镜、人名条等全屏避让时段，可重复")
     parser.add_argument("--kinetic-manifest", type=Path, help="纯文字排版 kinetic_manifest.json，默认作为硬避让")
     parser.add_argument("--allow-kinetic-overlap", action="store_true", help="调试兼容：纯文字排版只提示，不作硬避让")
@@ -652,7 +792,8 @@ def compile_main(argv: list[str]) -> int:
     avoid = [read_plan_json(path) for path in args.avoid_ranges] if args.avoid_ranges else _OMITTED
     kinetic = read_plan_json(args.kinetic_manifest) if args.kinetic_manifest else _OMITTED
     placements = compile_icon_brief(
-        brief, avoid_ranges=avoid, kinetic_manifest=kinetic,
+        brief, draft=_read_draft(args.draft) if args.draft else None, srt=args.srt,
+        avoid_ranges=avoid, kinetic_manifest=kinetic,
         min_gap_s=args.min_gap, tail_guard_s=args.tail_guard, strict_density=args.strict_density, base_seed=args.seed,
         allow_kinetic_overlap=args.allow_kinetic_overlap,
     )
@@ -664,6 +805,7 @@ def compile_main(argv: list[str]) -> int:
 def free_windows_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="计算全片未被视觉占位轨使用的裸口播窗口")
     parser.add_argument("--duration", type=_decimal_argument, required=True, help="全片时长（秒）")
+    parser.add_argument("--draft", type=Path, help="附上每个空档内的定稿字幕和重点词")
     parser.add_argument("--avoid-ranges", type=Path, action="append", help="避让 JSON，可重复传入")
     parser.add_argument("--kinetic-manifest", type=Path, help="纯文字排版 kinetic_manifest.json")
     parser.add_argument("--min-duration", type=_decimal_argument, default=MIN_ICON_S,
@@ -687,6 +829,14 @@ def free_windows_main(argv: list[str]) -> int:
         {"start_s": start / US_PER_SECOND, "end_s": end / US_PER_SECOND}
         for start, end, _ in _merge_ranges(avoid, duration_us)
     ], "free_windows": compute_free_windows(duration_us, avoid, _to_us(minimum), _to_us(tail_guard))}
+    if args.draft:
+        cues = draft_captions(_read_draft(args.draft))
+        for window in data["free_windows"]:
+            window["captions"] = [
+                {"start_s": start / US_PER_SECOND, "end_s": end / US_PER_SECOND, "text": text}
+                for start, end, text in cues
+                if start / US_PER_SECOND < window["end_s"] and end / US_PER_SECOND > window["start_s"]
+            ]
     _write_plan(args.output, data)
     return 0
 
@@ -697,7 +847,7 @@ def legacy_plan_main(argv: list[str]) -> int:
     parser.add_argument("output_json", nargs="?", type=Path, help="可选：输出 icon_plan.json 路径（省略或用 '-' 则仅输出到 stdout，本机零落盘）")
     parser.add_argument("--max", type=int, default=4, dest="max_icons", help="最多规划概念数（默认 4）")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="固定随机种子以保证风格复现")
-    parser.add_argument("--style", choices=("frosted_3d",), default=None, help="已锁定唯一风格 frosted_3d")
+    parser.add_argument("--style", choices=tuple(TOKENS["styles"]), default=None, help="默认保留物件本色的立体插图")
     parser.add_argument("--ab-test", action="store_true", help="兼容旧参数，输出当前配置中的全部风格")
     args = parser.parse_args(argv)
 

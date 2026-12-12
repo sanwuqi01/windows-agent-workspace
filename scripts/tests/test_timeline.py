@@ -77,6 +77,16 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual({row["code"] for row in result["issues"] if row["severity"] == "block"},
                          {"episode_overrun", "track_overlap"})
 
+    def test_icons_cannot_cover_the_caption_lane_or_a_repositioned_caption(self):
+        self.draft["tracks"][1]["segments"][0]["bounds_px"] = [120, 300, 450, 500]
+        result = timeline.analyze(self.draft, icon_placements={"items": [
+            plan(1, 1.5), plan(4, 1.5, bounds_px=[100, 1500, 450, 1850])]})
+        self.assertFalse(result["ok"])
+        self.assertEqual({r["code"] for r in result["issues"] if r["severity"] == "block"},
+                         {"icon_caption_overlap", "subtitle_safe_zone"})
+        opposite = timeline.analyze(self.draft, icon_placements={"items": [plan(1, 1.5, corner="top_right")]})
+        self.assertTrue(opposite["ok"])
+
     def test_theme_changes_safe_zone_and_pacing_thresholds(self):
         theme = themes.resolve("clinical-blue", overrides={"styles": {"timeline":
                                {"subtitle_top": 0.72, "maximum_quiet_gap_s": 5}}})

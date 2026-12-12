@@ -110,7 +110,7 @@ def mock_cloudbase(image_path, calls):
 def proposal(concept="salmon_dha", start=2, duration=3.5, **overrides):
     return {
         "concept_id": concept,
-        "visual_subject": "三文鱼切片搭配两个代表DHA的分子球",
+        "visual_subject": "一片橙粉色三文鱼切片",
         "subtitle_ref": "每周吃两次深海鱼补充DHA",
         "start_s": start,
         "duration_s": duration,
@@ -267,19 +267,88 @@ class HunyuanIconTests(unittest.TestCase):
             self.assertEqual(len(list(shared.glob("*.png"))), 4)
             self.assertTrue(verify_draft(draft)["ok"])
 
-    def test_plans_icons_locked_to_frosted_3d_with_v35_protocol(self):
+    def test_plan_prefers_literal_objects_with_v35_protocol(self):
         script = "不是怀上了再补，而是孕前提前三个月吃叶酸，宝宝神经管闭合在四到六周，每天标准量0.4毫克。"
         plan = plan_icons.plan_icons_from_text(script, max_icons=4, base_seed=20261207)
         self.assertEqual(plan["model"], "hy-image-v3.5-preview")
         self.assertEqual(plan["provider"], "cloudbase")
-        self.assertEqual(len(plan["icons"]), 4)
+        self.assertEqual([row["concept_id"] for row in plan["icons"]], ["folic_capsule"])
+        self.assertEqual(plan_icons.plan_icons_from_text("一定要注意这四步，避免风险")["icons"], [])
         for icon in plan["icons"]:
-            self.assertEqual(icon["style_id"], "frosted_3d")
+            self.assertEqual(icon["style_id"], "object_color")
             req = icon["cloudbase_request"]
             self.assertEqual(req["model"], "hy-image-v3.5-preview")
             self.assertEqual(req["size"], "1024x1024")
-            self.assertIn("#FFF589", icon["prompt"])
-            self.assertIn("磨砂玻璃", icon["prompt"])
+            self.assertIn("胶囊帽", icon["prompt"])
+            self.assertNotIn("磨砂玻璃", icon["prompt"])
+
+    def test_new_and_legacy_plans_agree_on_subject_and_cannot_share_a_cache(self):
+        item = {"keyword": "短信", "concept_id": "sms_phone", "start_s": 2, "duration_s": 1.8}
+        data = brief(12, item)
+        color = plan_icons.compile_icon_brief(data)
+        ink = plan_icons.compile_icon_brief({**data, "style_id": "kinetic_ink"})
+        old = plan_icons.compile_icon_brief({**data, "style_id": "clinical_3d"})
+        self.assertIn("橙色信封", old["items"][0]["prompt"])
+        self.assertIn("浅柠檬黄", ink["items"][0]["prompt"])
+        self.assertIn("珊瑚橙色", color["items"][0]["prompt"])
+        self.assertEqual(len({plan_cache_file(Path("cache"), p) for p in (color, ink, old)}), 3)
+        for plan in (color, ink, old):
+            legacy = plan_icons.plan_icons_from_text("会收到短信", style_id=plan["style_id"])["icons"][0]
+            self.assertEqual(plan["items"][0]["prompt"], legacy["cloudbase_request"]["messages"][0]["content"][0]["text"])
+        with self.assertRaisesRegex(ValueError, "不支持的图标风格"):
+            plan_icons.compile_icon_brief({**data, "style_id": "unknown"})
+        subjects = set()
+        for concept, words, _, _ in plan_icons.CONCEPT_RULES:
+            with self.subTest(concept=concept):
+                compiled = plan_icons.compile_icon_brief(brief(12, {**item, "keyword": words[0]}))
+                subject = compiled["items"][0]["visual_subject"]
+                subjects.add(subject)
+                self.assertNotRegex(compiled["items"][0]["prompt"], "浅柠檬黄|两种油墨|白色空心轮廓")
+        self.assertEqual(len(subjects), len(plan_icons.CONCEPT_RULES))
+
+    def test_color_icon_keeps_original_shading_on_near_black_model_output(self):
+        from PIL import Image, ImageDraw
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            raw = tmp / "phone.png"
+            src = Image.new("RGB", (512, 512), (21, 20, 16))
+            draw = ImageDraw.Draw(src)
+            draw.rectangle((64, 64, 447, 447), fill=(31, 54, 78))
+            draw.rectangle((150, 100, 389, 254), fill=(89, 194, 219))
+            draw.rectangle((150, 255, 389, 390), fill=(240, 105, 96))
+            draw.rectangle((426, 471, 498, 491), fill="white")
+            src.save(raw)
+            plan = plan_icons.plan_icons_from_text("短信")
+            plan["icons"][0]["source"] = str(raw)
+            result = icon_track.generate_icons_via_http(plan, cache_dir=tmp / "cached")
+            with Image.open(result["icons"][0]["alpha_png"]) as im:
+                self.assertEqual(im.getpixel((3, 3))[3], 0)
+                self.assertEqual(im.getpixel((460, 480)), (255, 255, 255, 255))
+                for point, rgb in [((95, 185), (31, 54, 78)), ((220, 155), (89, 194, 219)),
+                                   ((220, 300), (240, 105, 96))]:
+                    self.assertEqual(im.getpixel(point), (*rgb, 255))
+
+    def test_ink_preserves_cutouts_and_only_finishes_a_matching_empty_phone(self):
+        from PIL import Image, ImageDraw
+        source = Image.new("RGBA", (512, 512))
+        draw = ImageDraw.Draw(source)
+        draw.rectangle((145, 36, 365, 475), outline="#F1F1EF", width=7)
+        draw.polygon([(111, 189), (256, 274), (401, 189), (401, 370), (111, 370)], fill="#FBFA96")
+        generic = remove_bg._kinetic_ink(source, phone=False)
+        sms = remove_bg._kinetic_ink(source, phone=True)
+        self.assertEqual(generic.getpixel((256, 72))[3], 0)
+        self.assertEqual(sms.getpixel((256, 72)), (255, 255, 255, 255))
+        self.assertEqual(sms.getpixel((256, 324)), (255, 245, 137, 255))
+        self.assertEqual(sms.getpixel((256, 160))[3], 0)
+        self.assertEqual(sms.getpixel((256, 250))[3], 0)
+        self.assertLess(min(sms.getpixel((x, 315))[3] for x in range(135, 210)), 128)
+        self.assertEqual(min(generic.getpixel((x, 315))[3] for x in range(135, 210)), 255)
+        # Existing screen details and an already-closed envelope are not drawn over.
+        draw.rectangle((212, 69, 300, 77), fill="#FFF589")
+        draw.rectangle((111, 189, 401, 370), fill="#FFF589")
+        existing = remove_bg._kinetic_ink(source, phone=True)
+        self.assertEqual(existing.getpixel((256, 72)), (255, 245, 137, 255))
+        self.assertEqual(min(existing.getpixel((x, 315))[3] for x in range(135, 210)), 255)
 
     def test_blocks_writing_plan_or_cache_into_repo(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -388,7 +457,62 @@ class HunyuanIconTests(unittest.TestCase):
 
 
 class IconCompileTests(unittest.TestCase):
-    def test_compile_clips_and_merges_avoid_time_and_builds_frosted_items(self):
+    def test_word_must_be_at_the_cut_position_before_any_cloud_request(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = new_draft(root / "draft.json", 30_000_000)
+            draft = read_json(path)
+            draft["materials"]["texts"] = [
+                {"id": "line", "content": json.dumps({"text": "前往服务台"})},
+                {"id": "word", "content": {"text": "短 信！"}},
+            ]
+            for name, key, start in (("字幕", "line", 2), ("重点词强调", "word", 8)):
+                draft["tracks"].append({"type": "text", "name": name, "segments": [{
+                    "material_id": key, "target_timerange": {"start": start * 1_000_000, "duration": 2_000_000},
+                }]})
+            write_json(path, draft)
+            item = {"keyword": "短信", "concept_id": "sms_phone", "start_s": 8, "duration_s": 2}
+            plan = plan_icons.compile_icon_brief(brief(30, item), draft=draft)
+            self.assertEqual(plan["pacing_summary"]["min_recommended"], 0)
+            self.assertIn("智能手机", plan["items"][0]["prompt"])
+            self.assertNotIn("前往服务台", plan["items"][0]["prompt"])
+            with self.assertRaisesRegex(ValueError, "未命中字幕原词.*前往服务台"):
+                plan_icons.compile_icon_brief(brief(30, {**item, "start_s": 2}), draft=draft)
+            with self.assertRaisesRegex(ValueError, "去掉抽象替身"):
+                plan_icons.compile_icon_brief(brief(30, {**item, "visual_subject": "七颗光球围成一圈"}), draft=draft)
+            plan["items"][0]["start_s"] = 2
+            with patch.object(icon_track, "_call_cloudbase_http") as http, self.assertRaisesRegex(ValueError, "未命中"):
+                icon_track.inject_icon_track(path, plan, cache_dir=root / "cache", http_config=(ENDPOINT, TEST_TOKEN))
+            http.assert_not_called()
+            self.assertEqual(read_json(path), draft)
+            self.assertFalse((root / "cache").exists())
+
+    def test_fit_is_proportional_and_keeps_the_detached_corner_mark(self):
+        from PIL import Image, ImageDraw
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "alpha.png"
+            image = Image.new("RGBA", (512, 512))
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((60, 140, 259, 239), fill="orange")
+            draw.rectangle((430, 475, 495, 491), fill="white")
+            image.save(path)
+            remove_bg._fit_subject(path, 512)
+            with Image.open(path) as fitted:
+                self.assertEqual(fitted.getpixel((460, 480)), (255, 255, 255, 255))
+                alpha = fitted.getchannel("A").point(lambda a: 255 if a >= 128 else 0)
+                alpha.paste(0, (390, 461, 512, 512))
+                for actual, expected in zip(alpha.getbbox(), (36, 146, 476, 366)):
+                    self.assertAlmostEqual(actual, expected, delta=1)  # Lanczos rounding at odd dimensions.
+            for box in (None, (0, 100, 240, 250), (170, 180, 200, 210)):
+                with self.subTest(box=box):
+                    invalid = Image.new("RGBA", (512, 512))
+                    if box:
+                        ImageDraw.Draw(invalid).rectangle(box, fill="white")
+                    invalid.save(path)
+                    with self.assertRaisesRegex(ValueError, "主体"):
+                        remove_bg._fit_subject(path, 512)
+
+    def test_compile_clips_and_merges_avoid_time_and_builds_color_items(self):
         data = brief(
             72, proposal("yogurt", 39, 2.5, corner="mid_left", scale=0.31),
             proposal(), proposal("eggs", 25, 4.5),
@@ -404,7 +528,7 @@ class IconCompileTests(unittest.TestCase):
         result = plan_icons.compile_icon_brief(data, avoid_ranges=avoid, base_seed=100)
         self.assertEqual(result["schema_version"], 3)
         self.assertEqual(result["episode_id"], data["episode_id"])
-        self.assertEqual(result["style_id"], "frosted_3d")
+        self.assertEqual(result["style_id"], "object_color")
         self.assertEqual(result["model"], "hy-image-v3.5-preview")
         self.assertEqual(result["pacing_summary"], {
             "duration_s": 72, "avoid_total_s": 24, "available_s": 48,
@@ -414,11 +538,11 @@ class IconCompileTests(unittest.TestCase):
         })
         first, second, third = result["items"]
         self.assertEqual(first, {
-            **proposal(), "prompt": plan_icons.build_prompt(first["visual_subject"], "frosted_3d"),
-            "size": "1024x1024", "seed": 100, "corner": "top_right",
-            "scale": 0.28, "key_bg": "black",
+            **proposal(), "prompt": plan_icons.build_prompt(first["visual_subject"], "object_color"),
+            "size": "1024x1024", "seed": 100, "corner": "top_left",
+            "scale": 0.34, "key_bg": "black",
         })
-        self.assertIn("磨砂玻璃", first["prompt"])
+        self.assertIn("85%", first["prompt"])
         self.assertEqual((second["concept_id"], second["corner"], second["seed"]), ("eggs", "top_left", 101))
         self.assertEqual((third["corner"], third["scale"]), ("mid_left", 0.31))
         self.assertEqual(result["warnings"], [])
@@ -512,7 +636,7 @@ class IconCompileTests(unittest.TestCase):
             brief(15, proposal()), kinetic_manifest=manifest, allow_kinetic_overlap=True,
         )
         self.assertEqual(result["pacing_summary"]["available_s"], 15)
-        self.assertEqual(result["items"][0]["corner"], "top_right")
+        self.assertEqual(result["items"][0]["corner"], "top_left")
         density_warning, overlap_warning = result["warnings"]
         self.assertIn("density_warning", density_warning)
         self.assertRegex(overlap_warning, "salmon_dha.*beat_07.*对角安全角位")
@@ -551,6 +675,7 @@ class IconCompileTests(unittest.TestCase):
             (proposal(start=7.56), "越过片尾"), (proposal(visual_subject="三文鱼"), "visual_subject"),
             (proposal(visual_subject="鱼" * 81), "visual_subject"),
             (proposal(corner="bottom_left"), "corner"), (proposal(scale=0), "scale"),
+            (proposal(scale=0.6), "安全区"),
         ):
             with self.subTest(item=item), self.assertRaisesRegex(ValueError, message):
                 plan_icons.compile_icon_brief(brief(11, item))
@@ -763,7 +888,7 @@ class SharedCacheTests(unittest.TestCase):
                     segment, = result["tracks"][1]["segments"]
                     self.assertEqual(segment["target_timerange"], {"start": 5_500_000, "duration": 3_500_000})
                     self.assertEqual(segment["render_index"], 11500)
-                    self.assertEqual(segment["clip"]["scale"], {"x": 0.28, "y": 0.28})
+                    self.assertEqual(segment["clip"]["scale"], {"x": 0.34, "y": 0.34})
 
                 self.assertEqual(calls, [{
                     "conceptId": "salmon_dha", "prompt": placements["items"][0]["prompt"],
@@ -1051,7 +1176,7 @@ class PlacementRegressionTests(unittest.TestCase):
             pacing = plan["pacing_summary"]
             self.assertEqual((pacing["available_s"], pacing["usable_s"], pacing["free_window_count"]), (72.6, 72.6, 18))
             self.assertEqual((pacing["min_recommended"], pacing["max_recommended"], pacing["actual_count"]), (4, 27, 20))
-            self.assertEqual([item["corner"] for item in plan["items"]], ["top_right", "top_left"] * 10)
+            self.assertEqual([item["corner"] for item in plan["items"]], ["top_left"] * 20)
             self.assertEqual(plan["warnings"], [])
             for item in plan["items"]:
                 item.update(source=str(image), already_transparent=True)
@@ -1612,8 +1737,11 @@ class CacheRegressionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             raw_a, raw_b = root / "red.png", root / "blue.png"
-            raw_a.write_bytes(png_bytes())
-            raw_b.write_bytes(png_bytes(pixels=(b"\0" + b"\0\0\xff\xff" * 512) * 512))
+            render_test_icon(raw_a)
+            from PIL import Image, ImageDraw
+            blue_img = Image.new("RGB", (512, 512))
+            ImageDraw.Draw(blue_img).ellipse((70, 70, 440, 440), fill="blue")
+            blue_img.save(raw_b)
             red = plan_icons.compile_icon_brief(brief(15, proposal("heart", visual_subject="红色健康心脏")))
             blue = plan_icons.compile_icon_brief(brief(15, proposal("heart", visual_subject="蓝色磨砂心电图")))
             uppercase = plan_icons.compile_icon_brief(brief(15, proposal("HEART", visual_subject="红色健康心脏")))
@@ -1644,6 +1772,7 @@ class CacheRegressionTests(unittest.TestCase):
             draft = new_draft(root / "draft.json", 15_000_000)
             local, shared = root / "local", root / "shared"
             plan = plan_icons.compile_icon_brief(brief(15, proposal("heart")))
+            plan["style_id"] = "frosted_3d"  # Legacy custom key colors permit full-frame backgrounds.
             calls, paths = [], {}
             for background in ("black", "white", "black"):
                 plan["items"][0]["key_bg"] = background

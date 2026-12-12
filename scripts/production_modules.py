@@ -281,10 +281,12 @@ def sfx(c):
 
 @module("icons", {"brief": "file", "min_gap": "seconds?", "tail_guard": "seconds?",
                   "avoid_ranges": "file?", "edits": "file?"}, "placements",
-        after=(*TIMELINE, "shots", "namebar", "kinetic"), version=2)
+        after=(*TIMELINE, "shots", "namebar", "kinetic"), version=5)
 def icons(c):
     target = c.out / "placements.json"
     args = c.flags("min_gap", "tail_guard", "avoid_ranges")
+    if "roughcut" in c.upstream:
+        args.extend(["--draft", c.upstream["roughcut"]["draft"], "--srt", c.upstream["roughcut"]["srt"]])
     for key in ("shots", "namebar"):
         if key in c.upstream:
             args.extend(["--avoid-ranges", c.upstream[key]["avoid"]])

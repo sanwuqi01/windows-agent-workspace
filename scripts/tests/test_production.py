@@ -221,6 +221,40 @@ class ProductionTests(unittest.TestCase):
             with prod.writer(ROOT / "outputs"):
                 self.fail()
 
+    def test_icon_preflight_and_compile_share_final_captions(self):
+        from scripts import preflight
+        self.recipe["modules"] = {"roughcut": self.steps["roughcut"], "icons": {"brief": "brief.json"}}
+        master = read(self.master)
+        master["materials"]["texts"] = [{"id": "caption", "content": json.dumps({"text": "收到短信"})}]
+        master["tracks"].append({"name": "字幕", "type": "text", "segments": [
+            {"material_id": "caption", "target_timerange": {"start": 8_000_000, "duration": 2_000_000}}]})
+        write(self.master, master)
+        item = {"concept_id": "phone", "keyword": "短信", "start_s": 2, "duration_s": 1.8}
+        brief = {"episode_id": "01", "duration_s": 16, "items": [item]}
+        write(self.base / "brief.json", brief)
+        plan = prod.prepare(write(self.path, self.recipe))
+        report = preflight.inspect(self.root, plan)
+        self.assertIn("未命中字幕原词", report["steps"]["icons"]["reason"])
+        self.assertFalse(self.root.exists())
+        self.assertIn("未命中字幕原词", self.invoke(code=1)["icons"]["error"])
+        item["start_s"] = 8
+        write(self.base / "brief.json", brief)
+        report = preflight.inspect(self.root, plan)
+        self.assertTrue(report["ok"], report)
+        track = next(t for t in report["timeline"]["tracks"] if t["kind"] == "icons")
+        self.assertEqual(track["ranges"][0]["label"], "短信")
+        target = self.invoke("resume")["icons"]["outputs"]["placements"]
+        placement = read(target)["items"][0]
+        self.assertEqual(placement["keyword"], "短信")
+        self.assertIn("智能手机", placement["visual_subject"])
+        master["tracks"].pop()
+        write(self.master, master)
+        item.update(keyword="白粥", visual_subject="一碗白粥")
+        write(self.base / "brief.json", brief)
+        self.assertTrue(preflight.inspect(self.root, plan)["ok"])
+        target = self.invoke("resume")["icons"]["outputs"]["placements"]
+        self.assertEqual(read(target)["caption_basis"], "srt")
+
     def test_icons_respect_shot_ranges(self):
         self.recipe["modules"] = {"shots": self.steps["shots"], "icons": {"brief": "brief.json"}}
         brief = {"episode_id": "01", "duration_s": 16, "items": [{"concept_id": "apple", "visual_subject": "一颗红苹果",
